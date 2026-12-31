@@ -57,6 +57,8 @@ pub struct Item {
     pub breed: String,
     pub status: String,
     pub note: String,
+    /// 拖入或归档之前的位置
+    pub origin: String,
     pub tags: Vec<String>,
     pub sens: bool,
     pub cloud: bool,
@@ -176,7 +178,7 @@ impl Lib {
             st.query_map([], |r| r.get(0)).map_err(es)?.collect::<Result<_, _>>().map_err(es)?;
         let mut st = c
             .prepare(
-                "SELECT id,root,rel,size,mtime,hash,sens,cloud,people,breed,status,note,keep_name
+                "SELECT id,root,rel,size,mtime,hash,sens,cloud,people,breed,status,note,keep_name,origin
                  FROM files WHERE missing=0 ORDER BY root, rel",
             )
             .map_err(es)?;
@@ -196,6 +198,7 @@ impl Lib {
                         breed: r.get(9)?,
                         status: r.get(10)?,
                         note: r.get(11)?,
+                        origin: r.get(13)?,
                         root,
                         rel,
                         ..Default::default()
@@ -340,7 +343,7 @@ fn r_ascii(s: &str) -> String {
 pub struct Progress {
     pub running: bool,
     /// 有拖到程序图标上的文件在排队
-    pub queued: bool,
+    pub queued: usize,
     pub stage: String,
     pub seen: usize,
     pub errors: Vec<String>,

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1d2521;--mut:#5f6b65;--acc:#206c4c;--soft:#e6f1eb;--line:#cfd8d3;--warn:#8a5200}
+@media(prefers-color-scheme:dark){:root{--bg:#1f2623;--fg:#e8eeeb;--mut:#a3b0a9;--acc:#6cc79b;--soft:#27382f;--line:#46534c;--warn:#f0b866}}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:transparent;overflow:hidden;user-select:none;cursor:default;font:13px/1.35 "Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif}
+#c{position:absolute;inset:4px;border-radius:16px;border:1px solid var(--line);background:var(--bg);color:var(--fg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;text-align:center;padding:6px}
+#c.over{border:2px dashed var(--acc);background:var(--soft)}
+svg{width:34px;height:34px;color:var(--acc)}b{font-weight:600}small{color:var(--mut);font-size:12px}
+.warn b{color:var(--warn)}
+.busy svg{animation:p 1s ease-in-out infinite alternate}@keyframes p{to{opacity:.35}}@media(prefers-reduced-motion:reduce){.busy svg{animation:none}}
+</style></head><body>
+<div id="c">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18V6.5A1.5 1.5 0 0 1 4.500 5h4.200l2 2.500h8.800A1.500 1.500 0 0 1 21 9v9a1.500 1.500 0 0 1-1.500 1.500h-15A1.500 1.500 0 0 1 3 18z"/><path d="M12 10.500v5.500M9.500 13.800 12 16.300l2.500-2.500"/></svg>
+<b id="t"></b><small id="s"></small></div>
+<script>
+"use strict";
+const c=document.getElementById("c"),t=document.getElementById("t"),s=document.getElementById("s"),send=m=>window.ipc&&window.ipc.postMessage(m);
+let state="",timer=0;
+function set(k,a,b,ms){state=k;c.className=k;t.textContent=a;s.textContent=b||"";c.title=k||b?"":"单击打开主窗口，按住可以移动，右键有更多选项";clearTimeout(timer);if(ms)timer=setTimeout(idle,ms)}
+function idle(){set("","拖到这里整理","")}
+let before=null;
+window.over=on=>{if(on){if(!before)before=[state,t.textContent,s.textContent];clearTimeout(timer);c.className="over";t.textContent="松开就整理";s.textContent="只复制，原文件不动"}
+ else if(before){const[k,a,b]=before;before=null;k=="busy"?set(k,a,b):idle()}};
+window.busy=()=>{before=null;set("busy","正在整理…","")};
+window.done=o=>{const rest=[o.pending&&`待确认 ${o.pending}`,o.same&&`已有 ${o.same}`,o.skipped&&`未处理 ${o.skipped}`].filter(Boolean);
+ set(o.pending||o.skipped?"warn":"",o.moved?`已归档 ${o.moved} 个`:rest.length?"没有新归档的":"没有文件",rest.slice(0,2).join("，")||"点开看结果",15000)};
+window.fail=m=>{set("warn","没有整理","点开看原因",15000);c.title=m};
+let at=null;
+addEventListener("mousedown",e=>{if(e.button==0)at=[e.screenX,e.screenY]});
+addEventListener("mousemove",e=>{if(at&&e.buttons&1&&Math.hypot(e.screenX-at[0],e.screenY-at[1])>4){at=null;send("drag")}});
+addEventListener("mouseup",e=>{if(e.button==0&&at){at=null;send("open")}});
+addEventListener("mouseenter",()=>send("moved"),true);
+addEventListener("contextmenu",e=>{e.preventDefault();send("menu")});
+idle();
+</script></body></html>

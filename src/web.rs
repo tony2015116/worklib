@@ -27,7 +27,19 @@ pub struct App {
     /// 正在进行的网页拖入
     pub drops: Mutex<Vec<Drop1>>,
     /// 拖到程序图标上的处理结果，等网页来取
-    pub dropped: Mutex<Option<intake::Outcome>>,
+    pub dropped: Mutex<std::collections::VecDeque<intake::Outcome>>,
+    /// 有桌面窗口时，把进展告诉它
+    pub notify: Mutex<Option<Notify>>,
+}
+
+pub type Notify = Box<dyn Fn(Note) + Send>;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum Note {
+    Show,
+    Quit,
+    Busy,
+    Done(Result<intake::Outcome, String>),
 }
 
 pub struct Drop1 {
@@ -51,6 +63,10 @@ impl App {
     }
     fn lock(&self) -> Res<Busy<'_>> {
         if self.busy.swap(true, Ordering::SeqCst) { Err("正在扫描或归档，请稍等".into()) } else { Ok(Busy(&self.busy)) }
+    }
+    /// 告诉桌面窗口；没有桌面窗口时返回 false。
+    fn tell(&self, n: Note) -> bool {
+        self.notify.lock().unwrap().as_ref().map(|f| f(n)).is_some()
     }
     /// 等扫描结束再拿锁，最多等十分钟。
     fn lock_wait(&self) -> Res<Busy<'_>> {
@@ -108,14 +124,15 @@ pub fn start_scan(app: &Arc<App>) -> Res<()> {
 /// 处理拖到程序图标上的文件。
 pub fn take_paths(app: &Arc<App>, paths: Vec<String>) -> Res<()> {
     app.lib()?;
-    app.prog.lock().unwrap().queued = true;
+    app.prog.lock().unwrap().queued += 1;
+    app.tell(Note::Busy);
     let app = app.clone();
     std::thread::spawn(move || {
         let run = || -> Res<intake::Outcome> {
             let _b = app.lock_wait()?;
             {
                 let mut p = app.prog.lock().unwrap();
-                *p = Progress { running: true, queued: true, stage: "正在整理拖入的文件".into(), ..Default::default() };
+                *p = Progress { running: true, queued: p.queued, stage: "正在整理拖入的文件".into(), ..Default::default() };
             }
             let lib = app.lib()?;
             let tray = intake::open_tray(&lib)?;
@@ -126,11 +143,14 @@ pub fn take_paths(app: &Arc<App>, paths: Vec<String>) -> Res<()> {
         };
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| Err("程序内部出错".into()));
         let mut p = app.prog.lock().unwrap_or_else(|e| e.into_inner());
-        (p.running, p.queued) = (false, false);
-        match r {
-            Ok(o) => *app.dropped.lock().unwrap() = Some(o),
+        p.running = false;
+        p.queued -= 1;
+        match &r {
+            Ok(o) => app.dropped.lock().unwrap().push_back(o.clone()),
             Err(e) => p.done = format!("拖入的文件没有整理：{e}"),
         }
+        drop(p);
+        app.tell(Note::Done(r));
     });
     Ok(())
 }
@@ -398,6 +418,27 @@ fn api(app: &Arc<App>, url: &str, b: &str) -> Res<Value> {
             o.warn = app.refresh(true)?.unwrap_or_default();
             Ok(json!(o))
         }
+        // 又双击了一次程序，或者把文件拖到了程序图标上
+        "/api/show" => {
+            #[derive(Deserialize)]
+            struct P {
+                paths: Vec<String>,
+            }
+            let p: P = de(b)?;
+            let r = if p.paths.is_empty() { Ok(()) } else { take_paths(app, p.paths) };
+            let window = app.tell(Note::Show);
+            r.map(|_| json!({ "window": window }))
+        }
+        "/api/quit" => {
+            let _b = app.lock()?;
+            if !app.tell(Note::Quit) {
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    std::process::exit(0);
+                });
+            }
+            Ok(json!({}))
+        }
         "/api/drop_paths" => {
             #[derive(Deserialize)]
             struct P {
@@ -406,7 +447,7 @@ fn api(app: &Arc<App>, url: &str, b: &str) -> Res<Value> {
             let p: P = de(b)?;
             take_paths(app, p.paths).map(|_| json!({}))
         }
-        "/api/dropped" => Ok(json!(app.dropped.lock().unwrap().take())),
+        "/api/dropped" => Ok(json!(app.dropped.lock().unwrap().pop_front())),
         "/api/meta" => meta(app, b),
         "/api/plan" => {
             #[derive(Deserialize)]

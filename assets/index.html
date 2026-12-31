@@ -73,7 +73,7 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;posit
 <header id="head" hidden>
  <h1>工作文件管理</h1>
  <input type="search" id="q" placeholder="搜索文件名、文件夹、标签、备注；多个词用空格隔开" aria-label="搜索">
- <button class="main" id="b-add">添加文件</button><input type="file" id="i-add" multiple hidden><button id="b-scan">重新扫描</button><button id="b-rules">分类规则</button><button id="b-proj">新建项目</button><button id="b-hist">操作记录</button><button id="b-set">设置</button>
+ <button class="main" id="b-add">添加文件</button><input type="file" id="i-add" multiple hidden><button id="b-scan">重新扫描</button><button id="b-rules">分类规则</button><button id="b-proj">新建项目</button><button id="b-hist">操作记录</button><button id="b-float" hidden></button><button id="b-set">设置</button>
 </header>
 <div id="msg" class="bar" role="status" hidden></div>
 <main id="app" hidden>
@@ -100,7 +100,7 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;posit
   <label class="f"><span>导入规则文件（可不填）</span><input type="text" id="s-imp" placeholder="规则.toml 的完整路径"><small class="help">不填就用现在的规则，新建时用通用规则。写“通用”两个字可以换回通用规则，原来的规则会备份。</small></label>
   <p class="help" id="s-kw">名称里含有合同、发票、账号、密码、绩效、考核、KPI 的文件，只登记名称，不读内容。</p>
   <p class="err" id="s-err"></p>
-  <p style="display:flex;gap:8px;flex-wrap:wrap"><button class="main" type="submit">保存并扫描</button><button type="button" id="s-cancel" hidden>取消</button><button type="button" id="s-rules" hidden>打开规则文件</button><button type="button" id="s-idx" hidden>打开索引文件夹</button><button type="button" id="s-demo">先用虚构数据试用</button></p>
+  <p style="display:flex;gap:8px;flex-wrap:wrap"><button class="main" type="submit">保存并扫描</button><button type="button" id="s-cancel" hidden>取消</button><button type="button" id="s-rules" hidden>打开规则文件</button><button type="button" id="s-idx" hidden>打开索引文件夹</button><button type="button" id="s-quit">退出程序</button><button type="button" id="s-demo">先用虚构数据试用</button></p>
  </form>
 </div>
 
@@ -135,7 +135,7 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;posit
 <dialog id="d-res"><h2 id="r-title"></h2><div id="r-body"></div><div class="foot"><button class="main" data-close>知道了</button></div></dialog>
 
 <div id="zone" hidden><div><strong>松开后自动命名和整理</strong><p>可以拖文件，也可以拖整个文件夹。只复制，原文件不动。</p></div></div>
-<dialog id="d-drop"><h2 id="o-title"></h2><div id="o-body"></div><div class="foot"><button id="o-undo">撤销这次整理</button><button data-close>关闭</button><button class="main" id="o-pend"></button></div></dialog>
+<dialog id="d-drop"><h2 id="o-title" tabindex="-1" autofocus style="outline:none"></h2><div id="o-body"></div><div class="foot"><button id="o-undo">撤销这次整理</button><button data-close>关闭</button><button class="main" id="o-pend"></button></div></dialog>
 
 <script>
 "use strict";
@@ -178,7 +178,7 @@ function row(i){
  return el("tr",{className:sel.has(i.id)?"sel":"","data-id":i.id},el("td",{},cb),
   el("td",{},el("div",{className:"name"},i.name),el("div",{className:"path"},i.path.slice(0,-i.name.length)),
    el("div",{},...i.flags.map(x=>el("span",{className:"chip w"},x)),i.sens?el("span",{className:"chip w"},"只登记名称"):null,i.archived?el("span",{className:"chip"},"已归档"):null,i.status?el("span",{className:"chip"},i.status):null,...i.tags.map(x=>el("span",{className:"chip"},x))),
-   i.note?el("div",{className:"help"},i.note):null),
+   i.origin&&!i.guess?el("div",{className:"help"},"原位置："+i.origin):null,i.note?el("div",{className:"help"},i.note):null),
   el("td",{},i.area.replace(/^\d+_/,"")||"未识别",i.topic?" / "+i.topic:"",i.guess&&i.area?el("div",{className:"n"},{rule:"按规则推测",dir:"按文件夹名推测",kind:"按文件类型推测"}[i.basis]||"推测"):null),
   el("td",{className:"nw"},i.subject),el("td",{className:"nw"},i.time),el("td",{className:"nw n"},size(i.size)),
   el("td",{className:"nw"},el("button",{className:"link",onclick:open(false)},"打开"),el("button",{className:"link",onclick:open(true)},"位置")))}
@@ -303,6 +303,18 @@ async function hist(){
 // ---- 拖入
 let depth=0,dropping=false;
 const canDrop=e=>[...e.dataTransfer.types].includes("Files")&&!st.setup&&!$("app").hidden&&!document.querySelector("dialog[open]");
+// 桌面窗口里由程序接收拖放，能拿到完整路径
+window.nativeDrag=on=>{$("zone").hidden=!on||st.setup||$("app").hidden||!!busyDlg()};
+window.nativeDrop=guard(async l=>{$("zone").hidden=true;if(!l.length)return;if(busyDlg())throw Error("请先关掉打开的对话框，再拖入文件。");
+ if(st.setup)throw Error("请先设置好总文件夹，再拖入文件。");await api("drop_paths",{paths:l});await watch()});
+window.nativeSync=()=>{if("setup" in st&&!st.setup)guard(watch)()};
+window.nativeFloat=on=>{$("b-float").hidden=false;$("b-float").textContent=on?"隐藏浮窗":"显示浮窗"};
+$("b-float").onclick=()=>window.ipc.postMessage("float");
+// 拖入的结果排队显示，不盖住正在用的对话框
+let held=null;
+const busyDlg=()=>document.querySelector("dialog[open]:not(#d-drop)");
+async function showNext(){while(!held&&!busyDlg()){held=await api("dropped");if(!held)return;if(!busyDlg()){const o=held;held=null;showDrop(o)}}}
+for(const d of document.querySelectorAll("dialog"))d.addEventListener("close",guard(async()=>{if(st.setup!==false)return;if(held&&!busyDlg()){const o=held;held=null;showDrop(o)}await showNext()}));
 addEventListener("dragenter",e=>{e.preventDefault();depth++;if(canDrop(e))$("zone").hidden=false});
 addEventListener("dragleave",()=>{if(--depth<=0){depth=0;$("zone").hidden=true}});
 addEventListener("dragover",e=>{e.preventDefault();e.dataTransfer.dropEffect=canDrop(e)&&!dropping?"copy":"none"});
@@ -326,7 +338,10 @@ async function take(list,failed){
     catch(x){failed.push([list[i][0],x.message||"读不到"])}say(`正在复制拖入的文件，${++n} / ${todo.length}…`)}};
   await Promise.all([one(),one(),one()]);say("正在命名和整理…");
   const o=await api("drop_finish",{id:s.id,failed});await load();showDrop(o)}finally{dropping=false}}
+let shown=null;
 function showDrop(o){
+ // 上一次的结果还开着，就合在一起显示
+ o.batches=o.batch?[o.batch]:[];if($("d-drop").open&&shown){for(const k of["moved","pending","same","skipped","batches"])o[k]=[...shown[k],...o[k]];o.warn=o.warn||shown.warn}shown=o;
  const sec=(t,l,f)=>l.length?el("details",{open:l.length<=30},el("summary",{},t),...l.slice(0,500).map(x=>el("div",{className:"path",style:"padding:3px 0 3px 16px"},f(x))),l.length>500?el("div",{className:"help"},`另外 ${l.length-500} 个没有列出`):null):null;
  const n=o.moved.length,m=o.pending.length;
  $("o-title").textContent=n?`已自动整理 ${n} 个文件`:m?"需要你确认":"没有新整理的文件";
@@ -334,9 +349,9 @@ function showDrop(o){
   m?el("p",{},`${m} 个拿不准，留在收件箱。点“核对这 ${m} 个”确认名称和位置。`):null,
   sec(`${o.same.length} 个在总文件夹里已有相同内容，没有再存`,o.same,x=>x[0]+"，已有："+x[1]),sec(`${o.skipped.length} 个没有处理`,o.skipped,x=>x[0]+"："+x[1]),
   el("p",{className:"help"},"原文件都还在原来的位置。"+(n?"撤销后，文件会回到收件箱。":"")),o.warn?el("p",{className:"err"},o.warn):null].filter(Boolean));
- $("o-undo").hidden=!n;$("o-undo").onclick=guard(async()=>{$("d-drop").close();const r=await api("undo",{batch:o.batch}),bad=r.done.filter(d=>!d.ok);await load();say(`已撤销 ${r.done.length-bad.length} 个，文件在收件箱里`+(bad.length?`；${bad.length} 个没有撤销：${bad[0].msg}`:"")+"。",bad.length)});
+ $("o-undo").hidden=!n;$("o-undo").onclick=guard(async()=>{$("d-drop").close();const done=[];for(const b of o.batches)done.push(...(await api("undo",{batch:b})).done);const bad=done.filter(d=>!d.ok);await load();say(`已撤销 ${done.length-bad.length} 个，文件在收件箱里`+(bad.length?`；${bad.length} 个没有撤销：${bad[0].msg}`:"")+"。",bad.length)});
  $("o-pend").hidden=!m;$("o-pend").textContent=`核对这 ${m} 个`;$("o-pend").onclick=guard(()=>{$("d-drop").close();return openPlan(o.pending)});
- say(`拖入的文件已处理：归档 ${n} 个，待确认 ${m} 个，重复 ${o.same.length} 个，没有处理 ${o.skipped.length} 个。`,o.skipped.length);$("d-drop").showModal()}
+ say(`拖入的文件已处理：归档 ${n} 个，待确认 ${m} 个，重复 ${o.same.length} 个，没有处理 ${o.skipped.length} 个。`,o.skipped.length);if(!$("d-drop").open)$("d-drop").showModal()}
 
 $("b-proj").onclick=()=>{$("n-err").textContent="";$("d-proj").showModal()};
 $("f-proj").onsubmit=async e=>{e.preventDefault();try{const r=await api("project",{name:$("n-name").value});$("d-proj").close();$("n-name").value="";say("已新建："+r.path);await scan()}catch(x){$("n-err").textContent=x.message}};
@@ -351,9 +366,11 @@ async function scan(){await api("scan");await watch()}
 $("b-scan").onclick=guard(scan);
 async function watch(){
  for(;;){const p=await api("progress");
-  if(!p.running&&!p.queued){await load();const o=await api("dropped");if(o)showDrop(o);if(p.done){say(p.done+(p.errors.length?`；${p.errors.length} 处没读到 `:"")+(st.demo?"。现在用的是虚构的示例数据。":""),p.errors.length||p.done.startsWith("扫描失败"));
+  if(!p.running&&!p.queued){await load();await showNext();if(p.done){say(p.done+(p.errors.length?`；${p.errors.length} 处没读到 `:"")+(st.demo?"。现在用的是虚构的示例数据。":""),p.errors.length||p.done.startsWith("扫描失败"));
     if(p.errors.length)$("msg").append(el("button",{className:"link",onclick:()=>{$("r-title").textContent="没读到的位置";$("r-body").replaceChildren(...p.errors.map(x=>el("div",{className:"path"},x)));$("d-res").showModal()}},"查看"))}return}
   say(`${p.stage}${p.seen?`，${p.seen} 个`:""}…`);await new Promise(r=>setTimeout(r,400))}}
+$("s-quit").hidden=!!window.ipc;$("s-quit").onclick=guard(async()=>{await api("quit");say("程序已退出，可以关掉这个网页。")});
+if(window.ipc)window.ipc.postMessage("ready");
 guard(async()=>{await load();if(!st.setup)await watch()})();
 </script>
 </body>
