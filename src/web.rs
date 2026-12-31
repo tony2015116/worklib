@@ -2,7 +2,7 @@
 use crate::fsx::{self, long, plain};
 use crate::index::{self, Item, LIB, Lib, Progress, Query, Res, es};
 use crate::rules::Rules;
-use crate::{archive, demo, suggest};
+use crate::{archive, demo, intake, suggest};
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +24,18 @@ pub struct App {
     pub port: u16,
     /// 记住总文件夹位置的文件；试用示例时为空
     pub remember: Mutex<Option<PathBuf>>,
+    /// 正在进行的网页拖入
+    pub drops: Mutex<Vec<Drop1>>,
+    /// 拖到程序图标上的处理结果，等网页来取
+    pub dropped: Mutex<Option<intake::Outcome>>,
+}
+
+pub struct Drop1 {
+    id: u64,
+    tray: String,
+    names: Vec<String>,
+    got: Vec<usize>,
+    skipped: Vec<(String, String)>,
 }
 
 struct Busy<'a>(&'a AtomicBool);
@@ -39,6 +51,16 @@ impl App {
     }
     fn lock(&self) -> Res<Busy<'_>> {
         if self.busy.swap(true, Ordering::SeqCst) { Err("正在扫描或归档，请稍等".into()) } else { Ok(Busy(&self.busy)) }
+    }
+    /// 等扫描结束再拿锁，最多等十分钟。
+    fn lock_wait(&self) -> Res<Busy<'_>> {
+        for _ in 0..3000 {
+            if let Ok(b) = self.lock() {
+                return Ok(b);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        Err("程序一直在忙，请稍后再试".into())
     }
     /// 重新载入条目并更新 CSV。返回值是给用户看的提醒。
     pub fn refresh(&self, export: bool) -> Res<Option<String>> {
@@ -58,7 +80,10 @@ pub fn start_scan(app: &Arc<App>) -> Res<()> {
     if app.busy.swap(true, Ordering::SeqCst) {
         return Err("正在扫描或归档，请稍等".into());
     }
-    *app.prog.lock().unwrap() = Progress { running: true, stage: "准备扫描".into(), ..Default::default() };
+    {
+        let mut p = app.prog.lock().unwrap();
+        *p = Progress { running: true, queued: p.queued, stage: "准备扫描".into(), ..Default::default() };
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         let _b = Busy(&app.busy);
@@ -76,6 +101,36 @@ pub fn start_scan(app: &Arc<App>) -> Res<()> {
         let mut p = app.prog.lock().unwrap_or_else(|e| e.into_inner());
         p.running = false;
         p.done = r.unwrap_or_else(|e| format!("扫描失败：{e}"));
+    });
+    Ok(())
+}
+
+/// 处理拖到程序图标上的文件。
+pub fn take_paths(app: &Arc<App>, paths: Vec<String>) -> Res<()> {
+    app.lib()?;
+    app.prog.lock().unwrap().queued = true;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let run = || -> Res<intake::Outcome> {
+            let _b = app.lock_wait()?;
+            {
+                let mut p = app.prog.lock().unwrap();
+                *p = Progress { running: true, queued: true, stage: "正在整理拖入的文件".into(), ..Default::default() };
+            }
+            let lib = app.lib()?;
+            let tray = intake::open_tray(&lib)?;
+            let (got, no) = intake::copy_paths(&lib, &tray, &paths);
+            let mut o = intake::finish(&lib, &tray, &got, no)?;
+            o.warn = app.refresh(true)?.unwrap_or_default();
+            Ok(o)
+        };
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| Err("程序内部出错".into()));
+        let mut p = app.prog.lock().unwrap_or_else(|e| e.into_inner());
+        (p.running, p.queued) = (false, false);
+        match r {
+            Ok(o) => *app.dropped.lock().unwrap() = Some(o),
+            Err(e) => p.done = format!("拖入的文件没有整理：{e}"),
+        }
     });
     Ok(())
 }
@@ -129,6 +184,11 @@ fn handle(app: &Arc<App>, mut rq: Request) {
         let _ = rq.respond(Response::from_string("forbidden").with_status_code(403));
         return;
     }
+    if url == "/api/drop_put" {
+        let out = drop_put(app, &mut rq).map_or_else(|e| json!({ "error": e }), |_| json!({}));
+        let _ = rq.respond(Response::from_string(out.to_string()).with_header(hd("Content-Type", "application/json; charset=utf-8")));
+        return;
+    }
     let mut body = String::new();
     let read = rq.as_reader().take(8 << 20).read_to_string(&mut body);
     let out = match read.map_err(es).and_then(|_| {
@@ -150,6 +210,26 @@ fn tidy(p: &str) -> String {
     let t = p.trim().trim_matches('"').trim();
     let c = t.trim_end_matches(['\\', '/']);
     if c.ends_with(':') { format!("{c}\\") } else if c.is_empty() { t.into() } else { c.into() }
+}
+
+/// 收一个拖进网页的文件，边收边写，不占内存。
+fn drop_put(app: &Arc<App>, rq: &mut Request) -> Res<()> {
+    let num = |k: &str| header(rq, k).parse::<u64>().map_err(|_| "请求有误".to_string());
+    let (id, n, size, mtime) = (num("X-Drop")?, num("X-Index")? as usize, num("X-Size")?, num("X-Mtime")?);
+    let lib = app.lib()?;
+    let (tray, rel) = {
+        let d = app.drops.lock().unwrap();
+        let d = d.iter().find(|d| d.id == id).ok_or("这次拖入已经结束")?;
+        (d.tray.clone(), d.names.get(n).cloned().ok_or("请求有误")?)
+    };
+    if intake::refuse(&lib, &rel, None).is_some() {
+        return Err("这个文件不能收".into());
+    }
+    intake::put(&lib, &tray, &rel, &mut rq.as_reader(), size, mtime as i64)?;
+    if let Some(d) = app.drops.lock().unwrap().iter_mut().find(|d| d.id == id) {
+        d.got.push(n);
+    }
+    Ok(())
 }
 
 fn api(app: &Arc<App>, url: &str, b: &str) -> Res<Value> {
@@ -278,6 +358,55 @@ fn api(app: &Arc<App>, url: &str, b: &str) -> Res<Value> {
             start_scan(app)?;
             Ok(json!({}))
         }
+        "/api/drop_start" => {
+            #[derive(Deserialize)]
+            struct P {
+                names: Vec<String>,
+            }
+            let p: P = de(b)?;
+            let lib = app.lib()?;
+            if p.names.len() > 50_000 {
+                return Err("一次最多拖入 5 万个文件，更多的请在“设置”里加为现有文件夹".into());
+            }
+            // 先只看名称：不能收的不让网页读取内容
+            let why: Vec<Option<String>> = p.names.iter().map(|n| intake::refuse(&lib, n, None)).collect();
+            let skipped = p.names.iter().zip(&why).filter_map(|(n, w)| Some((n.clone(), w.clone()?))).collect();
+            let accept: Vec<bool> = why.iter().map(|w| w.is_none()).collect();
+            let tray = intake::open_tray(&lib)?;
+            let mut d = app.drops.lock().unwrap();
+            let id = d.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+            d.push(Drop1 { id, tray, names: p.names, got: vec![], skipped });
+            Ok(json!({ "id": id, "accept": accept }))
+        }
+        "/api/drop_finish" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: u64,
+                /// 网页没能读到的文件和原因
+                failed: Vec<(String, String)>,
+            }
+            let p: P = de(b)?;
+            let _g = app.lock_wait()?;
+            let mut d = {
+                let mut all = app.drops.lock().unwrap();
+                let n = all.iter().position(|d| d.id == p.id).ok_or("这次拖入已经结束")?;
+                all.remove(n)
+            };
+            d.skipped.extend(p.failed);
+            let got: Vec<(String, String)> = d.got.iter().map(|&n| (d.names[n].clone(), String::new())).collect();
+            let mut o = intake::finish(&*app.lib()?, &d.tray, &got, d.skipped)?;
+            o.warn = app.refresh(true)?.unwrap_or_default();
+            Ok(json!(o))
+        }
+        "/api/drop_paths" => {
+            #[derive(Deserialize)]
+            struct P {
+                paths: Vec<String>,
+            }
+            let p: P = de(b)?;
+            take_paths(app, p.paths).map(|_| json!({}))
+        }
+        "/api/dropped" => Ok(json!(app.dropped.lock().unwrap().take())),
         "/api/meta" => meta(app, b),
         "/api/plan" => {
             #[derive(Deserialize)]

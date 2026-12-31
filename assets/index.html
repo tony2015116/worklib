@@ -62,6 +62,8 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;posit
 .bulk{border:1px solid var(--line);border-radius:8px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 10px;padding:8px 12px}
 .bulk input[type=text]{width:130px;padding:4px 8px}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+#zone{position:fixed;inset:0;z-index:9;background:color-mix(in srgb,var(--bg) 88%,transparent);display:grid;place-items:center;text-align:center;pointer-events:none}
+#zone>div{border:2px dashed var(--acc);border-radius:14px;padding:50px 70px;background:var(--panel);font-size:17px}
 .setup{max-width:640px;margin:40px auto;padding:24px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
 .empty{padding:40px;text-align:center;color:var(--dim)}
 @media(max-width:800px){main{grid-template-columns:1fr}aside{position:static;max-height:none;padding-right:16px}header{flex-wrap:wrap}}
@@ -71,7 +73,7 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;posit
 <header id="head" hidden>
  <h1>工作文件管理</h1>
  <input type="search" id="q" placeholder="搜索文件名、文件夹、标签、备注；多个词用空格隔开" aria-label="搜索">
- <button id="b-scan">重新扫描</button><button id="b-rules">分类规则</button><button id="b-proj">新建项目</button><button id="b-hist">操作记录</button><button id="b-set">设置</button>
+ <button class="main" id="b-add">添加文件</button><input type="file" id="i-add" multiple hidden><button id="b-scan">重新扫描</button><button id="b-rules">分类规则</button><button id="b-proj">新建项目</button><button id="b-hist">操作记录</button><button id="b-set">设置</button>
 </header>
 <div id="msg" class="bar" role="status" hidden></div>
 <main id="app" hidden>
@@ -131,6 +133,9 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;posit
 <dialog id="d-hist"><h2>操作记录</h2><p class="help">撤销前会核对文件，归档后改过的文件不会动。</p><div id="h-body"></div><div class="foot"><button data-close>关闭</button></div></dialog>
 <dialog id="d-proj" class="s"><h2>新建项目</h2><p class="help">在项目分类下建好数据、脚本、结果等文件夹和 .Rproj 文件。</p><form id="f-proj"><label class="f"><span>项目名称</span><input type="text" id="n-name" required placeholder="2026_某某试验"></label><p class="err" id="n-err"></p><div class="foot"><button type="button" data-close>取消</button><button class="main" type="submit">新建</button></div></form></dialog>
 <dialog id="d-res"><h2 id="r-title"></h2><div id="r-body"></div><div class="foot"><button class="main" data-close>知道了</button></div></dialog>
+
+<div id="zone" hidden><div><strong>松开后自动命名和整理</strong><p>可以拖文件，也可以拖整个文件夹。只复制，原文件不动。</p></div></div>
+<dialog id="d-drop"><h2 id="o-title"></h2><div id="o-body"></div><div class="foot"><button id="o-undo">撤销这次整理</button><button data-close>关闭</button><button class="main" id="o-pend"></button></div></dialog>
 
 <script>
 "use strict";
@@ -198,12 +203,13 @@ document.querySelectorAll("[data-sort]").forEach(b=>b.onclick=guard(()=>{desc=so
 document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
 
 let pPage=0;const PP=100;
-$("b-plan").onclick=guard(async()=>{
- const p=await api("plan",{ids:[...sel.keys()]});planRows=p.map(x=>({x,on:x.ok,dir:x.dir,name:x.name,time:x.time,subject:x.subject,content:x.content,version:x.version,keep:x.keep,manual:false,err:""}));
+$("b-plan").onclick=guard(()=>openPlan([...sel.keys()]));
+async function openPlan(ids){
+ const p=await api("plan",{ids});planRows=p.map(x=>({x,on:x.ok,dir:x.dir,name:x.name,time:x.time,subject:x.subject,content:x.content,version:x.version,keep:x.keep,manual:false,err:""}));
  $("p-help").textContent="现有文件夹里的文件会复制，原文件不动；收件箱里的文件会移动。需要核对的没有勾选，改好后自己勾上。";
  for(const k of["dir","time","sub","find","to","ver"])$("k-"+k).value="";$("k-mt").checked=$("k-keep").checked=$("p-warn").checked=false;$("k-msg").textContent="";
  $("k-subw").hidden=!st.subject_label;$("k-subl").textContent=st.subject_label;const g=await api("rules");$("l-sub").replaceChildren(...g.subject_values.map(v=>el("option",{value:v})));
- pPage=0;drawPlan();$("d-plan").showModal()});
+ pPage=0;drawPlan();$("d-plan").showModal()}
 const view=()=>$("p-warn").checked?planRows.filter(r=>r.x.warn.length||r.err):planRows;
 function drawPlan(){
  const v=view(),n=Math.max(1,Math.ceil(v.length/PP));pPage=Math.min(pPage,n-1);$("p-page").textContent=`第 ${pPage+1} 页，共 ${n} 页`;$("p-prev").disabled=!pPage;$("p-next").disabled=pPage>=n-1;
@@ -294,6 +300,44 @@ async function hist(){
    ...x.list.map(l=>el("div",{className:"path",style:"padding:4px 0 4px 16px"},l[0]+" → "+l[1]+(l[2]?"（已撤销）":""))))):[el("p",{className:"help"},"还没有归档过文件。")]));
  if(!$("d-hist").open)$("d-hist").showModal()}
 
+// ---- 拖入
+let depth=0,dropping=false;
+const canDrop=e=>[...e.dataTransfer.types].includes("Files")&&!st.setup&&!$("app").hidden&&!document.querySelector("dialog[open]");
+addEventListener("dragenter",e=>{e.preventDefault();depth++;if(canDrop(e))$("zone").hidden=false});
+addEventListener("dragleave",()=>{if(--depth<=0){depth=0;$("zone").hidden=true}});
+addEventListener("dragover",e=>{e.preventDefault();e.dataTransfer.dropEffect=canDrop(e)&&!dropping?"copy":"none"});
+addEventListener("drop",guard(async e=>{e.preventDefault();depth=0;$("zone").hidden=true;if(!canDrop(e))return;
+ // 事件结束后 dataTransfer 就失效，先同步取出
+ const ent=[...e.dataTransfer.items].filter(i=>i.kind=="file").map(i=>i.webkitGetAsEntry?.()||i.getAsFile()).filter(Boolean),out=[],failed=[];
+ const walk=async(x,dir)=>{
+  if(x instanceof File)return void out.push([x.name,()=>x]);
+  if(x.isFile)return void out.push([dir+x.name,()=>new Promise((a,b)=>x.file(a,b))]);
+  const r=x.createReader();for(;;){let l;try{l=await new Promise((a,b)=>r.readEntries(a,b))}catch{failed.push([dir+x.name,"读不到"]);break}if(!l.length)break;for(const y of l)await walk(y,dir+x.name+"/")}};
+ say("正在读取拖入的文件夹…");for(const x of ent)await walk(x,"");await take(out,failed)}));
+$("b-add").onclick=()=>$("i-add").click();
+$("i-add").onchange=guard(async e=>{const l=[...e.target.files].map(x=>[x.name,()=>x]);await take(l,[]);e.target.value=""});
+// list 是 [相对路径, 取文件的函数]；名称不能收的，连文件都不取
+async function take(list,failed){
+ if(dropping)throw Error("上一次拖入还没处理完，请稍等。");if(!list.length){say(failed.length?"没有读到文件。":"没有文件。",1);return}
+ dropping=true;try{
+  const s=await api("drop_start",{names:list.map(x=>x[0])});let n=0,k=0;const todo=list.map((x,i)=>i).filter(i=>s.accept[i]);
+  const one=async()=>{while(k<todo.length){const i=todo[k++];try{const file=await list[i][1]();
+     const r=await fetch("/api/drop_put",{method:"POST",headers:{"X-Token":T,"X-Drop":s.id,"X-Index":i,"X-Size":file.size,"X-Mtime":Math.max(0,Math.floor(file.lastModified))},body:file});const j=await r.json();if(j.error)throw Error(j.error)}
+    catch(x){failed.push([list[i][0],x.message||"读不到"])}say(`正在复制拖入的文件，${++n} / ${todo.length}…`)}};
+  await Promise.all([one(),one(),one()]);say("正在命名和整理…");
+  const o=await api("drop_finish",{id:s.id,failed});await load();showDrop(o)}finally{dropping=false}}
+function showDrop(o){
+ const sec=(t,l,f)=>l.length?el("details",{open:l.length<=30},el("summary",{},t),...l.slice(0,500).map(x=>el("div",{className:"path",style:"padding:3px 0 3px 16px"},f(x))),l.length>500?el("div",{className:"help"},`另外 ${l.length-500} 个没有列出`):null):null;
+ const n=o.moved.length,m=o.pending.length;
+ $("o-title").textContent=n?`已自动整理 ${n} 个文件`:m?"需要你确认":"没有新整理的文件";
+ $("o-body").replaceChildren(...[sec(`已命名并归档 ${n} 个`,o.moved,x=>x[0]+" → "+x[1]),
+  m?el("p",{},`${m} 个拿不准，留在收件箱。点“核对这 ${m} 个”确认名称和位置。`):null,
+  sec(`${o.same.length} 个在总文件夹里已有相同内容，没有再存`,o.same,x=>x[0]+"，已有："+x[1]),sec(`${o.skipped.length} 个没有处理`,o.skipped,x=>x[0]+"："+x[1]),
+  el("p",{className:"help"},"原文件都还在原来的位置。"+(n?"撤销后，文件会回到收件箱。":"")),o.warn?el("p",{className:"err"},o.warn):null].filter(Boolean));
+ $("o-undo").hidden=!n;$("o-undo").onclick=guard(async()=>{$("d-drop").close();const r=await api("undo",{batch:o.batch}),bad=r.done.filter(d=>!d.ok);await load();say(`已撤销 ${r.done.length-bad.length} 个，文件在收件箱里`+(bad.length?`；${bad.length} 个没有撤销：${bad[0].msg}`:"")+"。",bad.length)});
+ $("o-pend").hidden=!m;$("o-pend").textContent=`核对这 ${m} 个`;$("o-pend").onclick=guard(()=>{$("d-drop").close();return openPlan(o.pending)});
+ say(`拖入的文件已处理：归档 ${n} 个，待确认 ${m} 个，重复 ${o.same.length} 个，没有处理 ${o.skipped.length} 个。`,o.skipped.length);$("d-drop").showModal()}
+
 $("b-proj").onclick=()=>{$("n-err").textContent="";$("d-proj").showModal()};
 $("f-proj").onsubmit=async e=>{e.preventDefault();try{const r=await api("project",{name:$("n-name").value});$("d-proj").close();$("n-name").value="";say("已新建："+r.path);await scan()}catch(x){$("n-err").textContent=x.message}};
 
@@ -307,7 +351,7 @@ async function scan(){await api("scan");await watch()}
 $("b-scan").onclick=guard(scan);
 async function watch(){
  for(;;){const p=await api("progress");
-  if(!p.running){await load();if(p.done){say(p.done+(p.errors.length?`；${p.errors.length} 处没读到 `:"")+(st.demo?"。现在用的是虚构的示例数据。":""),p.errors.length||p.done.startsWith("扫描失败"));
+  if(!p.running&&!p.queued){await load();const o=await api("dropped");if(o)showDrop(o);if(p.done){say(p.done+(p.errors.length?`；${p.errors.length} 处没读到 `:"")+(st.demo?"。现在用的是虚构的示例数据。":""),p.errors.length||p.done.startsWith("扫描失败"));
     if(p.errors.length)$("msg").append(el("button",{className:"link",onclick:()=>{$("r-title").textContent="没读到的位置";$("r-body").replaceChildren(...p.errors.map(x=>el("div",{className:"path"},x)));$("d-res").showModal()}},"查看"))}return}
   say(`${p.stage}${p.seen?`，${p.seen} 个`:""}…`);await new Promise(r=>setTimeout(r,400))}}
 guard(async()=>{await load();if(!st.setup)await watch()})();

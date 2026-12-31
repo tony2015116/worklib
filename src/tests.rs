@@ -153,7 +153,7 @@ fn archive_and_undo() {
     assert_eq!(fs::read(&dst).unwrap(), b"a1");
     let v = t.scan();
     let i = v.iter().find(|i| i.root == LIB && i.rel.contains("送样表")).unwrap();
-    assert_eq!(i.flags, ["内容重复"], "原文件夹里还有一份副本");
+    assert!(i.flags.is_empty(), "{:?}", i.flags);
     assert!(v.iter().any(|i| i.archived));
 
     // 再归档一次：已有同名，不覆盖
@@ -279,4 +279,60 @@ fn generic_library_bulk() {
     let js = archive::plan(&t.lib, &v, &[find(&v, "首页.js").id]);
     assert!(!js[0].ok, "代码项目里的文件不默认勾选");
     assert_eq!(before, t.snapshot());
+}
+
+#[test]
+fn drop_in() {
+    use crate::intake;
+    let t = setup("drop");
+    t.scan();
+    let before = t.snapshot();
+    let out = t.dir.join("桌面");
+    demo::write(
+        &out,
+        &[
+            ("资料/2024年8月1日西河二场土壤检测.xlsx", "new1"),
+            ("资料/随手记.docx", "new2"),
+            ("资料/2021年7月6日土壤检测.xlsx", "a1"),
+            ("资料/2024年采购合同.pdf", "s1"),
+            ("发票/003.jpg", "s2"),
+            ("资料/~$临时.xlsx", "x"),
+        ],
+    )
+    .unwrap();
+    // 先归档一份 a1，再拖入相同内容
+    let v = t.lib.load_items().unwrap();
+    let i = find(&v, "土壤检测送样表.xlsx");
+    let p = archive::plan(&t.lib, &v, &[i.id]);
+    archive::apply(&t.lib, &v, &[doit(&p[0])], 0).unwrap();
+
+    let go = || {
+        let tray = intake::open_tray(&t.lib).unwrap();
+        let paths = [out.join("资料").to_string_lossy().to_string(), out.join("发票/003.jpg").to_string_lossy().to_string()];
+        let (got, no) = intake::copy_paths(&t.lib, &tray, &paths);
+        intake::finish(&t.lib, &tray, &got, no).unwrap()
+    };
+    let o = go();
+    assert_eq!(o.moved, [("2024年8月1日西河二场土壤检测.xlsx".to_string(), "20_检测化验/土壤检测/2024/20240801_西河二场_土壤检测_v01.xlsx".to_string())]);
+    assert_eq!((o.pending.len(), o.same.len(), o.skipped.len()), (1, 1, 3), "{:?}", o.skipped);
+    assert!(t.at(&o.moved[0].1).exists());
+    assert!(t.at("00_收件箱/拖入-1/资料/随手记.docx").exists());
+    assert!(!t.at("00_收件箱/拖入-1/资料/2021年7月6日土壤检测.xlsx").exists());
+    for s in ["采购合同", "003.jpg"] {
+        assert!(!walkdir::WalkDir::new(&t.lib.root).into_iter().flatten().any(|e| e.file_name().to_string_lossy().contains(s)), "{s} 不能被复制");
+    }
+    // 同样的再拖一次，不会存第二份
+    let again = go();
+    assert_eq!((again.moved.len(), again.same.len()), (0, 2));
+    // 撤销后回到收件箱
+    let u = archive::undo(&t.lib, o.batch).unwrap();
+    assert!(u.iter().all(|d| d.ok));
+    assert!(t.at("00_收件箱/拖入-1/资料/2024年8月1日西河二场土壤检测.xlsx").exists());
+    assert_eq!(fs::read_dir(out.join("资料")).unwrap().count(), 5, "桌面上的原文件都在");
+    assert_eq!(before, t.snapshot());
+    // 总文件夹里的文件不能再拖进来
+    let tray = intake::open_tray(&t.lib).unwrap();
+    assert!(intake::copy_paths(&t.lib, &tray, &[t.at("20_检测化验").to_string_lossy().into()]).0.is_empty());
+    assert!(intake::refuse(&t.lib, "../x.txt", None).is_some());
+    assert!(intake::refuse(&t.lib, "a/C:/x.txt", None).is_some());
 }

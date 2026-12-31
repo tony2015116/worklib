@@ -157,12 +157,12 @@ pub fn plan(lib: &Lib, items: &[Item], ids: &[i64]) -> Vec<Plan> {
                 p.ok = false;
                 p.warn.push(format!("文件名和文件夹里的{}不一致，请核对", r.subject_label));
             }
-            if i.archived {
+            if i.archived && i.hash.as_deref().is_none_or(|h| !in_lib.contains_key(h)) {
                 p.ok = false;
                 p.warn.push("已经归档过".into());
             }
             if let Some(h) = &i.hash {
-                if let Some(x) = in_lib.get(h.as_str()).filter(|_| !i.archived) {
+                if let Some(x) = in_lib.get(h.as_str()) {
                     p.ok = false;
                     p.warn.push(format!("总文件夹里已有相同内容：{}", x.rel));
                 } else if let Some(b) = best.get(h.as_str()).filter(|b| b.id != i.id) {

@@ -208,6 +208,11 @@ impl Lib {
             .collect::<Result<_, _>>()
             .map_err(es)?;
 
+        // 内容已经在总文件夹里的原文件，不管是归档来的还是拖入的，都算已归档
+        let kept: HashSet<String> = items.iter().filter(|i| i.root == LIB && !i.inbox && i.size > 0).filter_map(|i| i.hash.clone()).collect();
+        for i in items.iter_mut().filter(|i| i.root != LIB && i.size > 0) {
+            i.archived |= i.hash.as_ref().is_some_and(|h| kept.contains(h));
+        }
         // 代码项目、网页存档等成套文件夹，里面的文件不宜单独改名
         let mut sets: HashSet<(String, String)> = HashSet::new();
         for i in &items {
@@ -334,6 +339,8 @@ fn r_ascii(s: &str) -> String {
 #[derive(Serialize, Default, Clone)]
 pub struct Progress {
     pub running: bool,
+    /// 有拖到程序图标上的文件在排队
+    pub queued: bool,
     pub stage: String,
     pub seen: usize,
     pub errors: Vec<String>,
@@ -579,6 +586,52 @@ pub fn scan(lib: &Lib, prog: &Mutex<Progress>) -> Res<String> {
     tx.commit().map_err(es)?;
     let lost = gone.iter().filter(|(_, o)| !taken.contains(&o.id) && !o.missing).count();
     Ok(format!("共 {} 个文件，新增 {added}，改名或移动 {moved}，不见了 {lost}", news.len()))
+}
+
+/// 登记刚放进总文件夹的文件，不用整个重新扫描。rels 是 (相对路径, 原路径)。返回登记不了的。
+pub fn add_files(lib: &Lib, rels: &[(String, String)]) -> Res<Vec<(String, String)>> {
+    let mut c = lib.connect()?;
+    let mut bad = vec![];
+    let tx = c.transaction().map_err(es)?;
+    for (rel, origin) in rels {
+        let p = join_rel(&lib.root, rel);
+        let got = std::fs::symlink_metadata(long(&p)).and_then(|m| Ok((fsx::quick_hash(&p, m.len())?, m)));
+        let ((q, whole), m) = match got {
+            Ok(x) => x,
+            Err(e) => {
+                bad.push((rel.clone(), format!("登记不了：{e}")));
+                continue;
+            }
+        };
+        let size = m.len() as i64;
+        let mut hash = whole.then(|| q.clone());
+        if !whole {
+            // 大文件只有指纹撞上了才完整比对
+            let twins: Vec<(i64, String, String, Option<String>)> = {
+                let mut st = tx.prepare("SELECT id,root,rel,hash FROM files WHERE size=?1 AND qhash=?2 AND missing=0").map_err(es)?;
+                let it = st.query_map(params![size, q], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(es)?;
+                it.collect::<Result<_, _>>().map_err(es)?
+            };
+            if !twins.is_empty() {
+                hash = fsx::full_hash(&p).ok();
+            }
+            for (id, root, r, h) in twins {
+                if h.is_none() {
+                    if let Ok(h) = fsx::full_hash(&join_rel(lib.root_path(&root), &r)) {
+                        tx.execute("UPDATE files SET hash=?2 WHERE id=?1", params![id, h]).map_err(es)?;
+                    }
+                }
+            }
+        }
+        tx.execute(
+            "INSERT INTO files(root,rel,size,mtime,qhash,hash,origin) VALUES('',?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(root,rel) DO UPDATE SET size=?2,mtime=?3,qhash=?4,hash=?5,origin=?6,missing=0",
+            params![rel, size, fsx::mtime_ms(&m), q, hash, origin],
+        )
+        .map_err(es)?;
+    }
+    tx.commit().map_err(es)?;
+    Ok(bad)
 }
 
 pub fn last_scan(c: &Connection) -> String {

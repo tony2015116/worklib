@@ -2,6 +2,7 @@ mod archive;
 mod demo;
 mod fsx;
 mod index;
+mod intake;
 mod rules;
 mod suggest;
 #[cfg(test)]
@@ -30,6 +31,8 @@ struct Args {
     no_open: bool,
     #[arg(long, default_value_t = 8765)]
     port: u16,
+    /// 要整理的文件或文件夹；把它们拖到程序图标上时由 Windows 填入
+    paths: Vec<PathBuf>,
 }
 
 fn remember_path() -> Option<PathBuf> {
@@ -45,6 +48,30 @@ fn already_running(port: u16) -> bool {
     let mut t = String::new();
     let _ = s.read_to_string(&mut t);
     t.ends_with("worklib")
+}
+
+/// 交给已经在运行的程序处理。
+fn hand_over(port: u16, paths: &[String]) -> Result<(), String> {
+    let talk = |req: String| -> Result<String, String> {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+        s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+        let mut t = vec![];
+        s.read_to_end(&mut t).map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&t).into_owned())
+    };
+    let page = talk(format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"))?;
+    let token: String = page.split("const T=\"").nth(1).unwrap_or("").chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    let body = serde_json::json!({ "paths": paths }).to_string();
+    let r = talk(format!(
+        "POST /api/drop_paths HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Token: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ))?;
+    let r = r.split("\r\n\r\n").nth(1).unwrap_or("");
+    match serde_json::from_str::<serde_json::Value>(r) {
+        Ok(v) if v["error"].is_null() => Ok(()),
+        Ok(v) => Err(v["error"].as_str().unwrap_or("").into()),
+        Err(_) => Err("正在运行的是旧版程序，请先关掉它".into()),
+    }
 }
 
 fn browse(port: u16) {
@@ -67,7 +94,12 @@ fn real_main() -> Result<(), String> {
     let a = Args::parse();
     #[cfg(windows)]
     let _ = std::process::Command::new("cmd").args(["/C", "chcp 65001 >nul"]).status();
+    let paths: Vec<String> =
+        a.paths.iter().map(|p| std::path::absolute(p).unwrap_or(p.clone())).map(|p| fsx::plain(&p)).collect();
     if a.library.is_none() && !a.demo && already_running(a.port) {
+        if !paths.is_empty() {
+            hand_over(a.port, &paths)?;
+        }
         println!("程序已经在运行，正在打开网页。");
         if !a.no_open {
             browse(a.port);
@@ -93,6 +125,8 @@ fn real_main() -> Result<(), String> {
         busy: AtomicBool::new(false),
         token: raw.iter().map(|b| format!("{b:02x}")).collect(),
         port,
+        drops: Mutex::new(vec![]),
+        dropped: Mutex::new(None),
         remember: Mutex::new(if a.demo || a.library.is_some() { None } else { remember }),
     });
     let mut problem = String::new();
@@ -103,6 +137,11 @@ fn real_main() -> Result<(), String> {
         match Lib::open(&root, a.library.is_some()).and_then(|l| app.set_lib(l)) {
             Ok(()) => web::start_scan(&app)?,
             Err(e) => problem = e,
+        }
+    }
+    if !paths.is_empty() && problem.is_empty() {
+        if let Err(e) = web::take_paths(&app, paths) {
+            problem = format!("{e}，设置好以后请重新拖一次");
         }
     }
     println!("工作文件管理系统正在运行：http://127.0.0.1:{port}/");

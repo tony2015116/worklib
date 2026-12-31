@@ -194,6 +194,9 @@ pub fn suggest(rules: &Rules, items: &[Item]) -> Hints {
             v.pop();
             if i.root == LIB && !v.is_empty() {
                 v.remove(0);
+                if v.first().is_some_and(|s| s.starts_with(crate::intake::PREFIX)) {
+                    v.remove(0);
+                }
             }
             v.iter().map(|s| rules.dir_topic(s)).collect()
         })

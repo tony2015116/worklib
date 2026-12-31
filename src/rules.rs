@@ -370,6 +370,13 @@ impl Rules {
     pub fn parse(&self, rel: &str, in_library: bool) -> Parsed {
         let mut segs: Vec<&str> = rel.split('/').collect();
         let name = segs.pop().unwrap_or("");
+        // 收件箱和“拖入-1”这一层只是暂存位置，不提供分类信息
+        if in_library && segs.first() == Some(&self.f.inbox.as_str()) {
+            segs.remove(0);
+            if segs.first().is_some_and(|s| s.starts_with(crate::intake::PREFIX)) {
+                segs.remove(0);
+            }
+        }
         let (stem, _) = split_ext(name);
         let mut p = Parsed::default();
 
@@ -388,8 +395,7 @@ impl Rules {
                 p.basis = "rule";
             } else if !self.f.fallback_area.is_empty() {
                 p.area = self.f.fallback_area.clone();
-                let own = if in_library { &segs[segs.len().min(1)..] } else { &segs[..] };
-                match own.iter().rev().map(|s| self.dir_topic(s)).find(|s| !s.is_empty()) {
+                match segs.iter().rev().map(|s| self.dir_topic(s)).find(|s| !s.is_empty()) {
                     Some(d) => (p.topic, p.basis) = (d, "dir"),
                     None => (p.topic, p.basis) = (kind(split_ext(name).1).to_string(), "kind"),
                 }
