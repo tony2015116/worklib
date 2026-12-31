@@ -12,25 +12,35 @@ pub fn is_demo(root: &str) -> bool {
     Path::new(root).starts_with(base())
 }
 
-pub const FILES: &[(&str, &str)] = &[
-    ("土壤/2021年7月6日-西河二场-土壤检测送样表.xlsx", "a1"),
-    ("土壤/2021年7月6日-西河二场-土壤检测送样表 - 副本.xlsx", "a1"),
-    ("土壤/2023年/西河一场/5月土壤检测.xlsx", "a2"),
-    ("土壤/2023年/西河一场/2023年6月东山一场土壤检测结果.xlsx", "a3"),
-    ("病虫害/FM-QA-001[1]东山一场2021年20周病虫害汇总.xls", "a4"),
-    ("水质/20200905_东山一场_水质结果_v02.csv", "id,ph\n1,7.1\n"),
-    ("汇报/2020年度果园工作总结 最终版2.pptx", "a5"),
-    ("会议/2020年11月果园例会纪要.xlsx", "a6"),
-    ("采购/2024.3.8试剂采购计划.xlsx", "a7"),
-    ("采购/2024年设备采购合同.pdf", "secret1"),
-    ("采购/发票/001.jpg", "secret2"),
-    ("绩效/2024年1月绩效表.xlsx", "secret3"),
-    ("其他/各系统账号.txt", "secret4"),
-    ("其他/新建文档(3).docx", "a8"),
-    ("其他/品种对比2024/气象站导出.csv", "day,rain\n1,10.2\n2,11.5\n"),
-    ("其他/品种对比2024/分析.R", "x <- 1\n"),
-    ("私人/日记.txt", "private"),
-];
+/// 一家虚构连锁书店的办公文件。
+fn files() -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = vec![];
+    for (a, s) in ["南山路店", "人民路店", "滨江店"].iter().enumerate() {
+        for m in 1..=6 {
+            v.push((format!("1.报表/{}年/{s}{m}月销售日报汇总.xlsx", 2023 + a), format!("销售{a}{m}")));
+            v.push((format!("零散工作/2024年{m}月{s}库存盘点表.xlsx"), format!("库存{a}{m}")));
+        }
+        v.push((format!("零散工作/{s}会员活动方案V{}.pptx", a + 1), format!("活动{a}")));
+        v.push((format!("门店照片/{s}/IMG_000{a}.jpg"), format!("照片{a}")));
+    }
+    for (p, t) in [
+        ("零散工作/人民路店会员活动方案V2 - 副本.pptx", "活动1"),
+        ("1.报表/2024年/滨江店/2024年7月南山路店销售日报汇总.xlsx", "放错的"),
+        ("会议/2024年3月15日门店经理会议纪要.docx", "纪要"),
+        ("会议/2024年第二季度工作汇报 最终版.pptx", "汇报"),
+        ("合同/2024年图书采购合同.pdf", "secret1"),
+        ("合同/发票/001.jpg", "secret2"),
+        ("人事/2024年1月绩效表.xlsx", "secret3"),
+        ("零散工作/各系统账号.txt", "secret4"),
+        ("零散工作/新建文档(3).docx", "空白"),
+        ("选址分析项目/选址.Rproj", "Version: 1.0\n"),
+        ("选址分析项目/客流.csv", "店,客流\nA,120\nB,98\n"),
+        ("私人/日记.txt", "private"),
+    ] {
+        v.push((p.into(), t.into()));
+    }
+    v
+}
 
 pub fn write(root: &Path, files: &[(&str, &str)]) -> Res<()> {
     for (rel, text) in files {
@@ -45,9 +55,10 @@ pub fn write(root: &Path, files: &[(&str, &str)]) -> Res<()> {
 pub fn create() -> Res<Lib> {
     let dir = base().join(chrono::Local::now().format("%Y%m%d-%H%M%S%3f").to_string());
     let (src, lib) = (dir.join("旧文件夹"), dir.join("工作资料"));
-    write(&src, FILES)?;
+    let f = files();
+    write(&src, &f.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>())?;
     let mut l = Lib::open(&lib.to_string_lossy(), true)?;
-    write(&lib, &[("00_收件箱/2024年5月20日东山一场产量记录.xlsx", "n1"), ("00_收件箱/2024年肥料合同.pdf", "secret5")])?;
+    write(&lib, &[("00_收件箱/2024年5月20日滨江店销售分析.xlsx", "n1"), ("00_收件箱/2024年装修合同.pdf", "secret5")])?;
     l.set = Settings { sources: vec![src.to_string_lossy().into()], skip: vec!["私人".into()] };
     l.save_settings()?;
     Ok(l)

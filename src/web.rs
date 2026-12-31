@@ -1,7 +1,8 @@
 //! 本机网页服务。只监听 127.0.0.1，所有接口都要带网页里的一次性口令。
 use crate::fsx::{self, long, plain};
 use crate::index::{self, Item, LIB, Lib, Progress, Query, Res, es};
-use crate::{archive, demo};
+use crate::rules::Rules;
+use crate::{archive, demo, suggest};
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -160,6 +161,9 @@ fn api(app: &Arc<App>, url: &str, b: &str) -> Res<Value> {
                 library: String,
                 sources: Vec<String>,
                 skip: Vec<String>,
+                /// 从别的规则文件导入，空表示不导入
+                #[serde(default)]
+                rules_from: String,
             }
             let s: S = de(b)?;
             {
@@ -186,7 +190,29 @@ fn api(app: &Arc<App>, url: &str, b: &str) -> Res<Value> {
                         return Err(format!("这个文件夹已经包含在另一个里面：{x}"));
                     }
                 }
+                let from = tidy(&s.rules_from);
+                let import = if from.is_empty() {
+                    None
+                } else {
+                    let t = if from == "通用" {
+                        crate::rules::DEFAULT.to_string()
+                    } else {
+                        std::fs::read_to_string(long(Path::new(&from))).map_err(|e| format!("读不了规则文件：{e}"))?
+                    };
+                    Some(Rules::parse_toml(&t)?.f)
+                };
                 let mut lib = Lib::open(&root, true)?;
+                if let Some(mut f) = import {
+                    // 旧的一级分类里已经有文件的要留着，否则那些文件会变成“未归类”
+                    for a in &lib.rules.f.areas {
+                        let used = std::fs::read_dir(long(&Path::new(&root).join(a))).is_ok_and(|mut d| d.next().is_some());
+                        if used && !f.areas.contains(a) {
+                            f.areas.push(a.clone());
+                        }
+                    }
+                    save_rules(&lib, &f)?;
+                    lib = Lib::open(&root, true)?;
+                }
                 lib.set = index::Settings { sources, skip };
                 lib.save_settings()?;
                 app.set_lib(lib)?;
@@ -217,6 +243,41 @@ fn api(app: &Arc<App>, url: &str, b: &str) -> Res<Value> {
             let items = app.items.read().unwrap().clone();
             Ok(json!(index::search(&items, &q)))
         }
+        "/api/ids" => {
+            let q: Query = de(b)?;
+            let items = app.items.read().unwrap().clone();
+            Ok(json!(index::search_ids(&items, &q)))
+        }
+        "/api/rules" => {
+            let lib = app.lib()?;
+            let f = &lib.rules.f;
+            Ok(json!({ "areas": f.areas, "topics": f.topics, "subject_label": f.subject_label, "subject_values": f.subject_values,
+                "name_only_keywords": f.name_only_keywords, "subject_pattern": f.subject_pattern }))
+        }
+        "/api/suggest" => {
+            let lib = app.lib()?;
+            let items = app.items.read().unwrap().clone();
+            Ok(json!(suggest::suggest(&lib.rules, &items)))
+        }
+        "/api/rules_preview" => {
+            let lib = app.lib()?;
+            let items = app.items.read().unwrap().clone();
+            let r = Rules::new(suggest::merge(&lib.rules.f, de(b)?))?;
+            Ok(json!(suggest::preview(&r, &items)))
+        }
+        "/api/rules_save" => {
+            {
+                let _g = app.lock()?;
+                let lib = app.lib()?;
+                let f = suggest::merge(&lib.rules.f, de(b)?);
+                Rules::new(f.clone())?;
+                save_rules(&lib, &f)?;
+                app.set_lib(Lib::open(&lib.root, true)?)?;
+            }
+            // 只登记名称的词可能变了，要重新扫描
+            start_scan(app)?;
+            Ok(json!({}))
+        }
         "/api/meta" => meta(app, b),
         "/api/plan" => {
             #[derive(Deserialize)]
@@ -230,12 +291,17 @@ fn api(app: &Arc<App>, url: &str, b: &str) -> Res<Value> {
             #[derive(Deserialize)]
             struct P {
                 list: Vec<archive::Do>,
+                #[serde(default)]
+                batch: i64,
+                /// 后面还有同一批的，先不刷新 CSV
+                #[serde(default)]
+                more: bool,
             }
             let p: P = de(b)?;
             let _g = app.lock()?;
             let items = app.items.read().unwrap().clone();
-            let (batch, done) = archive::apply(&*app.lib()?, &items, &p.list)?;
-            let warn = app.refresh(true)?;
+            let (batch, done) = archive::apply(&*app.lib()?, &items, &p.list, p.batch)?;
+            let warn = app.refresh(!p.more)?;
             Ok(json!({ "batch": batch, "done": done, "warn": warn }))
         }
         "/api/batches" => Ok(json!(archive::batches(&app.lib()?.connect()?)?)),
@@ -297,6 +363,17 @@ fn api(app: &Arc<App>, url: &str, b: &str) -> Res<Value> {
     }
 }
 
+/// 覆盖规则文件前先留一份备份。
+fn save_rules(lib: &Lib, f: &crate::rules::RulesFile) -> Res<()> {
+    let p = lib.rules_path();
+    if fsx::exists(&p) {
+        let b = p.with_file_name(format!("规则-备份-{}.toml", chrono::Local::now().format("%Y%m%d-%H%M%S%3f")));
+        std::fs::copy(long(&p), long(&b)).map_err(es)?;
+    }
+    let t = format!("\u{feff}{}", f.render().replace('\n', "\r\n"));
+    fsx::write_atomic(&p, t.as_bytes()).map_err(es)
+}
+
 fn state(app: &App) -> Res<Value> {
     let Some(lib) = app.lib.read().unwrap().clone() else {
         return Ok(json!({ "setup": true }));
@@ -321,7 +398,7 @@ fn state(app: &App) -> Res<Value> {
         "in_lib": items.iter().filter(|i| i.root == LIB).count(),
         "inbox": items.iter().filter(|i| i.inbox).count(),
         "dup_groups": groups.len(), "dup_waste": waste,
-        "bad": flag("命名不合规"), "conflict": flag("场别不一致"), "undated": flag("没有时间"),
+        "bad": flag("命名不合规"), "subject_label": r.subject_label, "subject_none": r.subject_none, "norule": flag("没有对应规则"), "conflict": flag(&format!("{}不一致", r.subject_label)), "undated": flag("没有时间"),
     }))
 }
 

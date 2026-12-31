@@ -59,6 +59,9 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;posit
 .f>span{display:block;font-weight:600;margin-bottom:3px}
 .help{color:var(--dim);font-size:13px}
 .err{color:var(--bad)}
+.bulk{border:1px solid var(--line);border-radius:8px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 10px;padding:8px 12px}
+.bulk input[type=text]{width:130px;padding:4px 8px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
 .setup{max-width:640px;margin:40px auto;padding:24px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
 .empty{padding:40px;text-align:center;color:var(--dim)}
 @media(max-width:800px){main{grid-template-columns:1fr}aside{position:static;max-height:none;padding-right:16px}header{flex-wrap:wrap}}
@@ -68,7 +71,7 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;posit
 <header id="head" hidden>
  <h1>工作文件管理</h1>
  <input type="search" id="q" placeholder="搜索文件名、文件夹、标签、备注；多个词用空格隔开" aria-label="搜索">
- <button id="b-scan">重新扫描</button><button id="b-proj">新建项目</button><button id="b-hist">操作记录</button><button id="b-set">设置</button>
+ <button id="b-scan">重新扫描</button><button id="b-rules">分类规则</button><button id="b-proj">新建项目</button><button id="b-hist">操作记录</button><button id="b-set">设置</button>
 </header>
 <div id="msg" class="bar" role="status" hidden></div>
 <main id="app" hidden>
@@ -78,12 +81,12 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;posit
   <div class="tools"><span id="count"></span><button class="link" id="b-clear" hidden>清除筛选</button><span class="sp"></span>
    <label><input type="checkbox" id="sens"> 显示只登记名称的文件</label></div>
   <div class="wrap"><table><thead><tr><th><input type="checkbox" id="all" aria-label="全选本页"></th>
-   <th><button data-sort="name">文件</button></th><th>业务 / 主题</th><th>场别</th><th><button data-sort="time">时间</button></th><th><button data-sort="size">大小</button></th><th></th></tr></thead><tbody id="rows"></tbody></table>
+   <th><button data-sort="name">文件</button></th><th>业务 / 主题</th><th id="th-sub">对象</th><th><button data-sort="time">时间</button></th><th><button data-sort="size">大小</button></th><th></th></tr></thead><tbody id="rows"></tbody></table>
    <div class="empty" id="none" hidden>没有符合条件的文件。</div></div>
   <div class="tools" style="margin-top:10px"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>
  </section>
 </main>
-<div class="act" id="act" hidden><strong id="picked"></strong><button class="main" id="b-plan">归档…</button><button id="b-meta">标签和备注…</button><button id="b-r">复制 R 读取代码</button><button id="b-un">取消选择</button></div>
+<div class="act" id="act" hidden><strong id="picked"></strong><button id="b-allres" hidden></button><button class="main" id="b-plan">重命名并归档…</button><button id="b-meta">标签和备注…</button><button id="b-r">复制 R 读取代码</button><button id="b-un">取消选择</button></div>
 
 <div class="setup" id="setup" hidden>
  <h2>先设置文件夹</h2>
@@ -92,16 +95,30 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;posit
   <label class="f"><span>总文件夹</span><input type="text" id="s-lib" placeholder="D:\工作资料" required><small class="help">没有就会新建，并建好一级分类文件夹。</small></label>
   <label class="f"><span>现有文件夹，每行一个</span><textarea id="s-src" rows="3" placeholder="D:\旧文件夹"></textarea><small class="help">在资源管理器里右键文件夹，选“复制文件地址”，粘贴到这里。</small></label>
   <label class="f"><span>完全跳过的文件夹，每行一个</span><textarea id="s-skip" rows="2"></textarea><small class="help">可以写完整路径，也可以只写文件夹名。跳过的内容连名称也不会登记。</small></label>
+  <label class="f"><span>导入规则文件（可不填）</span><input type="text" id="s-imp" placeholder="规则.toml 的完整路径"><small class="help">不填就用现在的规则，新建时用通用规则。写“通用”两个字可以换回通用规则，原来的规则会备份。</small></label>
   <p class="help" id="s-kw">名称里含有合同、发票、账号、密码、绩效、考核、KPI 的文件，只登记名称，不读内容。</p>
   <p class="err" id="s-err"></p>
   <p style="display:flex;gap:8px;flex-wrap:wrap"><button class="main" type="submit">保存并扫描</button><button type="button" id="s-cancel" hidden>取消</button><button type="button" id="s-rules" hidden>打开规则文件</button><button type="button" id="s-idx" hidden>打开索引文件夹</button><button type="button" id="s-demo">先用虚构数据试用</button></p>
  </form>
 </div>
 
-<dialog id="d-plan"><h2>归档预览</h2><p class="help" id="p-help"></p>
+<dialog id="d-plan"><h2>重命名并归档</h2><p class="help" id="p-help"></p>
+ <fieldset class="bulk"><legend>统一修改已勾选的文件</legend>
+  <label>位置 <input type="text" id="k-dir" list="dirs" placeholder="不改"></label><label>时间 <input type="text" id="k-time" placeholder="不改"></label><label id="k-subw"><span id="k-subl"></span> <input type="text" id="k-sub" list="l-sub" placeholder="不改"></label><datalist id="l-sub"></datalist>
+  <label>内容里的 <input type="text" id="k-find" placeholder="查找"></label><label>换成 <input type="text" id="k-to" placeholder="留空就是删掉"></label><label>版本 <input type="text" id="k-ver" placeholder="不改"></label>
+  <label><input type="checkbox" id="k-mt"> 没有时间的用修改时间</label><label><input type="checkbox" id="k-keep"> 保留原文件名</label><button id="k-go">应用</button><span class="help" id="k-msg" role="status"></span></fieldset>
+ <div class="tools"><label><input type="checkbox" id="p-warn"> 只看有提醒的</label><button class="link" id="p-allon">全部勾选</button><button class="link" id="p-alloff">全部不勾</button><span class="sp"></span><button id="p-prev">上一页</button><span id="p-page"></span><button id="p-next">下一页</button></div>
  <div class="wrap"><table><thead><tr><th></th><th style="width:32%">原文件</th><th style="min-width:270px">新位置</th><th style="min-width:330px">新名称</th></tr></thead><tbody id="p-rows"></tbody></table></div>
  <datalist id="dirs"></datalist>
  <div class="foot"><span id="p-n" style="margin-right:auto;align-self:center"></span><button data-close>取消</button><button class="main" id="p-go">确认归档</button></div></dialog>
+<dialog id="d-rules"><h2>分类规则</h2><p class="help" id="g-help"></p>
+ <div class="wrap"><table><thead><tr><th>使用</th><th style="min-width:150px">一级分类</th><th style="min-width:150px">主题</th><th style="min-width:220px">名称里含有这些词（逗号隔开）</th><th>文件数</th><th>例子</th></tr></thead><tbody id="g-rows"></tbody></table></div>
+ <p><button id="g-add">添加一条</button> <button id="g-sug">按现有文件建议</button></p>
+ <div class="two"><div><label class="f"><span>自定义维度（可不用）</span><input type="text" id="g-label" placeholder="例如 门店、客户、部门、地区"></label><small class="help">使用后会写进文件名，也可以用来筛选。</small><div id="g-subs"></div></div>
+ <label class="f"><span>这个维度有哪些取值，每行一个</span><textarea id="g-vals" rows="5"></textarea></label>
+ <label class="f"><span>只登记名称、不读内容的词，每行一个</span><textarea id="g-kw" rows="5"></textarea></label></div>
+ <div id="g-prev"></div><p class="err" id="g-err"></p>
+ <div class="foot"><button data-close>取消</button><button id="g-try">试算效果</button><button class="main" id="g-save">保存并重新扫描</button></div></dialog>
 <dialog id="d-meta" class="s"><h2>标签和备注</h2><p class="help" id="m-help"></p>
  <label class="f"><span>添加标签</span><input type="text" id="m-add" placeholder="多个标签用逗号隔开"></label>
  <div class="f" id="m-tags"></div>
@@ -112,16 +129,16 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;posit
  <label class="f"><span>内容</span><select id="m-sens"><option value="">不改</option><option value="1">只登记名称，不读内容</option><option value="0">可以读内容</option></select></label>
  <div class="foot"><button data-close>取消</button><button class="main" id="m-go">保存</button></div></dialog>
 <dialog id="d-hist"><h2>操作记录</h2><p class="help">撤销前会核对文件，归档后改过的文件不会动。</p><div id="h-body"></div><div class="foot"><button data-close>关闭</button></div></dialog>
-<dialog id="d-proj" class="s"><h2>新建项目</h2><p class="help">在“项目与试验”下建好数据、脚本、结果等文件夹和 .Rproj 文件。</p><form id="f-proj"><label class="f"><span>项目名称</span><input type="text" id="n-name" required placeholder="2026_某某试验"></label><p class="err" id="n-err"></p><div class="foot"><button type="button" data-close>取消</button><button class="main" type="submit">新建</button></div></form></dialog>
+<dialog id="d-proj" class="s"><h2>新建项目</h2><p class="help">在项目分类下建好数据、脚本、结果等文件夹和 .Rproj 文件。</p><form id="f-proj"><label class="f"><span>项目名称</span><input type="text" id="n-name" required placeholder="2026_某某试验"></label><p class="err" id="n-err"></p><div class="foot"><button type="button" data-close>取消</button><button class="main" type="submit">新建</button></div></form></dialog>
 <dialog id="d-res"><h2 id="r-title"></h2><div id="r-body"></div><div class="foot"><button class="main" data-close>知道了</button></div></dialog>
 
 <script>
 "use strict";
 const T="@TOKEN@",$=id=>document.getElementById(id);
-const NAMES={place:"所在位置",flag:"待处理",area:"业务",topic:"主题",farm:"场别",year:"年份",kind:"类型",status:"状态",people:"人员",breed:"品种",tag:"标签"};
-const ORDER=["place","flag","area","topic","farm","year","kind","tag","status","people","breed"];
-let st={},f={},page=0,sort="time",desc=true,rows=[],sel=new Map(),seq=0,planRows=[];
-const openD={place:1,flag:1,area:1,farm:1,year:1,kind:1};
+const NAMES={place:"所在位置",flag:"待处理",area:"业务",topic:"主题",subject:"对象",year:"年份",kind:"类型",status:"状态",people:"人员",breed:"品种",tag:"标签"};
+const ORDER=["place","flag","area","topic","subject","year","kind","tag","status","people","breed"];
+let total=0,st={},f={},page=0,sort="time",desc=true,rows=[],sel=new Map(),seq=0,planRows=[];
+const openD={place:1,flag:1,area:1,subject:1,year:1,kind:1};
 async function api(u,b){
  let r;try{r=await fetch("/api/"+u,{method:"POST",headers:{"X-Token":T},body:JSON.stringify(b||{})})}catch{throw Error("程序已经关闭，请重新双击打开。")}
  if(r.status==403)throw Error("程序重新启动过，请刷新网页。");
@@ -135,15 +152,16 @@ const lines=v=>v.split("\n").map(x=>x.trim()).filter(Boolean);
 async function load(){
  st=await api("state");$("setup").hidden=!st.setup;$("head").hidden=$("app").hidden=st.setup;
  if(st.setup){const p=await api("progress");if(p.done)say(p.done,1);return}
+ NAMES.subject=st.subject_label||"对象";$("th-sub").textContent=st.subject_label;
  $("dirs").replaceChildren(...[...new Set([...st.areas,...st.topics.map(t=>t.join("/"))])].map(v=>el("option",{value:v})));
  const c=(n,t,fl)=>n?el("button",{onclick:guard(()=>{f={flag:[fl]};page=0;$("q").value="";sort=fl=="内容重复"?"dup":"time";return find()})},t):null;
  $("todo").replaceChildren(...[
   c(st.inbox,`收件箱 ${st.inbox} 个待归档`,"在收件箱"),c(st.dup_groups,`${st.dup_groups} 组重复，多占 ${size(st.dup_waste)}`,"内容重复"),
-  c(st.bad,`${st.bad} 个命名不合规`,"命名不合规"),c(st.conflict,`${st.conflict} 个场别不一致`,"场别不一致"),c(st.undated,`${st.undated} 个没有时间`,"没有时间")].filter(Boolean));
+  c(st.bad,`${st.bad} 个命名不合规`,"命名不合规"),c(st.conflict,`${st.conflict} 个${st.subject_label}不一致`,st.subject_label+"不一致"),c(st.norule,`${st.norule} 个没有对应规则`,"没有对应规则"),st.norule?el("button",{className:"main",onclick:guard(()=>rulesDlg(true))},"按文件内容建议分类"):null,c(st.undated,`${st.undated} 个没有时间`,"没有时间")].filter(Boolean));
  await find()}
 async function find(){
  const my=++seq,r=await api("search",{q:$("q").value,filters:f,sens:$("sens").checked,sort,desc:sort=="dup"?true:desc,offset:page*100,limit:100});
- if(my!=seq)return;rows=r.rows;
+ if(my!=seq)return;rows=r.rows;total=r.total;
  $("count").textContent=`${r.total} 个文件，共 ${size(r.bytes)}`+(r.hidden?`；另有 ${r.hidden} 个只登记名称的未显示`:"");
  $("b-clear").hidden=!Object.values(f).some(v=>v.length)&&!$("q").value;
  $("none").hidden=rows.length>0;$("page").textContent=`第 ${page+1} 页，共 ${Math.max(1,Math.ceil(r.total/100))} 页`;
@@ -156,8 +174,8 @@ function row(i){
   el("td",{},el("div",{className:"name"},i.name),el("div",{className:"path"},i.path.slice(0,-i.name.length)),
    el("div",{},...i.flags.map(x=>el("span",{className:"chip w"},x)),i.sens?el("span",{className:"chip w"},"只登记名称"):null,i.archived?el("span",{className:"chip"},"已归档"):null,i.status?el("span",{className:"chip"},i.status):null,...i.tags.map(x=>el("span",{className:"chip"},x))),
    i.note?el("div",{className:"help"},i.note):null),
-  el("td",{},i.area.replace(/^\d+_/,"")||"未识别",i.topic?" / "+i.topic:"",i.guess&&i.area?el("div",{className:"n"},"推测"):null),
-  el("td",{className:"nw"},i.farm),el("td",{className:"nw"},i.time),el("td",{className:"nw n"},size(i.size)),
+  el("td",{},i.area.replace(/^\d+_/,"")||"未识别",i.topic?" / "+i.topic:"",i.guess&&i.area?el("div",{className:"n"},{rule:"按规则推测",dir:"按文件夹名推测",kind:"按文件类型推测"}[i.basis]||"推测"):null),
+  el("td",{className:"nw"},i.subject),el("td",{className:"nw"},i.time),el("td",{className:"nw n"},size(i.size)),
   el("td",{className:"nw"},el("button",{className:"link",onclick:open(false)},"打开"),el("button",{className:"link",onclick:open(true)},"位置")))}
 function facets(d){
  $("facets").replaceChildren(...ORDER.filter(k=>d[k].some(v=>v[0])||f[k]?.length).map(k=>{
@@ -166,7 +184,7 @@ function facets(d){
   return el("details",{open:!!openD[k]||on.length>0,ontoggle:e=>openD[k]=e.target.open},el("summary",{},NAMES[k]),
    ...show.map(([x,n])=>el("label",{},el("input",{type:"checkbox",checked:on.includes(x),onchange:guard(e=>{f[k]=e.target.checked?[...on,x]:on.filter(y=>y!=x);page=0;return find()})}),el("span",{},x.replace(/^\d\d_/,"")||"（空）"),el("span",{className:"n"},n))),
    more?null:el("button",{className:"link",onclick:()=>{openD[k+"+"]=1;facets(d)}},`显示全部 ${v.length} 项`))}))}
-function picked(){$("act").hidden=!sel.size;$("picked").textContent=`已选 ${sel.size} 个`;$("all").checked=rows.length>0&&rows.every(i=>sel.has(i.id));
+function picked(){$("act").hidden=!sel.size;$("picked").textContent=`已选 ${sel.size} 个`;$("b-allres").hidden=total<=sel.size;$("b-allres").textContent=`选中全部 ${total} 个结果`;$("all").checked=rows.length>0&&rows.every(i=>sel.has(i.id));
  for(const r of $("rows").children){const h=sel.has(+r.dataset.id);r.className=h?"sel":"";r.querySelector("input").checked=h}}
 
 let timer;$("q").oninput=()=>{clearTimeout(timer);timer=setTimeout(guard(()=>{page=0;return find()}),180)};
@@ -174,31 +192,86 @@ $("sens").onchange=guard(()=>{page=0;return find()});
 $("b-clear").onclick=guard(()=>{f={};$("q").value="";page=0;return find()});
 $("prev").onclick=guard(()=>{page--;scrollTo(0,0);return find()});$("next").onclick=guard(()=>{page++;scrollTo(0,0);return find()});
 $("all").onchange=e=>{rows.forEach(i=>e.target.checked?sel.set(i.id,i):sel.delete(i.id));picked()};
+$("b-allres").onclick=guard(async()=>{for(const id of await api("ids",{q:$("q").value,filters:f,sens:$("sens").checked,sort,desc}))if(!sel.has(id))sel.set(id,rows.find(i=>i.id==id)||null);picked()});
 $("b-un").onclick=()=>{sel.clear();picked()};
 document.querySelectorAll("[data-sort]").forEach(b=>b.onclick=guard(()=>{desc=sort==b.dataset.sort?!desc:b.dataset.sort!="name";sort=b.dataset.sort;page=0;return find()}));
 document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
 
+let pPage=0;const PP=100;
 $("b-plan").onclick=guard(async()=>{
- const p=await api("plan",{ids:[...sel.keys()]});
- planRows=p.map(x=>{const cb=el("input",{type:"checkbox",checked:x.ok,disabled:x.blocked,"aria-label":"归档这个文件",onchange:cnt}),
-  dir=el("input",{type:"text",value:x.dir,disabled:x.blocked,list:"dirs","aria-label":"新位置",title:x.dir}),name=el("input",{type:"text",value:x.name,disabled:x.blocked,"aria-label":"新名称",title:x.name});
-  const res=el("div",{className:"err"});
-  return{x,cb,dir,name,res,tr:el("tr",{},el("td",{},cb),el("td",{},el("div",{className:"name"},x.from.split(/[\\/]/).pop()),el("div",{className:"path"},x.from),...x.warn.map(w=>el("div",{},el("span",{className:"chip w"},w))),res),el("td",{},dir),el("td",{},name))}});
- $("p-help").textContent="现有文件夹里的文件会复制，原文件不动；收件箱里的文件会移动。需要核对的没有勾选，改好后自己勾上。位置和名称都可以改。";
- $("p-rows").replaceChildren(...planRows.map(r=>r.tr));cnt();$("d-plan").showModal()});
-function cnt(){const n=planRows.filter(r=>r.cb.checked).length;$("p-n").textContent=`将处理 ${n} 个，共 ${planRows.length} 个`;$("p-go").disabled=!n}
+ const p=await api("plan",{ids:[...sel.keys()]});planRows=p.map(x=>({x,on:x.ok,dir:x.dir,name:x.name,time:x.time,subject:x.subject,content:x.content,version:x.version,keep:x.keep,manual:false,err:""}));
+ $("p-help").textContent="现有文件夹里的文件会复制，原文件不动；收件箱里的文件会移动。需要核对的没有勾选，改好后自己勾上。";
+ for(const k of["dir","time","sub","find","to","ver"])$("k-"+k).value="";$("k-mt").checked=$("k-keep").checked=$("p-warn").checked=false;$("k-msg").textContent="";
+ $("k-subw").hidden=!st.subject_label;$("k-subl").textContent=st.subject_label;const g=await api("rules");$("l-sub").replaceChildren(...g.subject_values.map(v=>el("option",{value:v})));
+ pPage=0;drawPlan();$("d-plan").showModal()});
+const view=()=>$("p-warn").checked?planRows.filter(r=>r.x.warn.length||r.err):planRows;
+function drawPlan(){
+ const v=view(),n=Math.max(1,Math.ceil(v.length/PP));pPage=Math.min(pPage,n-1);$("p-page").textContent=`第 ${pPage+1} 页，共 ${n} 页`;$("p-prev").disabled=!pPage;$("p-next").disabled=pPage>=n-1;
+ $("p-rows").replaceChildren(...v.slice(pPage*PP,(pPage+1)*PP).map(r=>{const x=r.x;
+  return el("tr",{},el("td",{},el("input",{type:"checkbox",checked:r.on,disabled:x.blocked,"aria-label":"归档这个文件",onchange:e=>{r.on=e.target.checked;cnt()}})),
+   el("td",{},el("div",{className:"name"},x.from.split(/[\\/]/).pop()),el("div",{className:"path"},x.from),...x.warn.map(w=>el("div",{},el("span",{className:"chip w"},w))),el("div",{className:"err"},r.err)),
+   el("td",{},el("input",{type:"text",value:r.dir,disabled:x.blocked,list:"dirs","aria-label":"新位置",title:r.dir,oninput:e=>r.dir=e.target.value})),
+   el("td",{},el("input",{type:"text",value:r.name,disabled:x.blocked,"aria-label":"新名称",title:r.name,oninput:e=>{r.name=e.target.value;r.manual=true}})))}));cnt()}
+function cnt(){const n=planRows.filter(r=>r.on).length;$("p-n").textContent=`将处理 ${n} 个，共 ${planRows.length} 个`;$("p-go").disabled=!n}
+$("p-prev").onclick=()=>{pPage--;drawPlan()};$("p-next").onclick=()=>{pPage++;drawPlan()};$("p-warn").onchange=()=>{pPage=0;drawPlan()};
+$("p-allon").onclick=()=>{view().forEach(r=>{if(!r.x.blocked)r.on=true});drawPlan()};$("p-alloff").onclick=()=>{view().forEach(r=>r.on=false);drawPlan()};
+const ext=r=>r.x.ext?"."+r.x.ext:"";
+const compose=r=>[r.time,...(st.subject_label?[r.subject||st.subject_none]:[]),r.content,r.version].filter(Boolean).join("_")+ext(r);
+$("k-go").onclick=()=>{
+ const v=k=>$("k-"+k).value.trim(),find=$("k-find").value,to=$("k-to").value,parts=v("time")||v("sub")||v("ver")||$("k-mt").checked,num=v("ver").match(/^v?(\d{1,3})$/i);
+ if(v("time")&&!/^(\d{4}|\d{6}|\d{8}|\d{4}W\d{2}|\d{4}Q[1-4])$/.test(v("time"))){$("k-msg").textContent="时间写成 2024、202403、20240315、2024W12 或 2024Q1。";return}
+ if(v("ver")&&!num){$("k-msg").textContent="版本写成 v01 这样。";return}
+ let n=0,skip=0;
+ for(const r of planRows.filter(r=>r.on)){n++;
+  if(v("dir"))r.dir=v("dir");
+  if($("k-keep").checked){r.name=r.x.from.split(/[\\/]/).pop();r.keep=true;r.manual=false;continue}
+  if(r.manual){if(find)r.name=r.name.slice(0,r.name.length-ext(r).length).split(find).join(to)+ext(r);if(parts)skip++;continue}
+  if(r.keep&&(find||parts))r.keep=false;
+  if(r.keep)continue;
+  if(v("time"))r.time=v("time");else if(!r.time&&$("k-mt").checked&&r.x.mtime){const d=new Date(r.x.mtime);r.time=""+d.getFullYear()+String(d.getMonth()+1).padStart(2,"0")+String(d.getDate()).padStart(2,"0")}
+  if(v("sub"))r.subject=v("sub");if(num)r.version="v"+num[1].padStart(2,"0");
+  if(find)r.content=r.content.split(find).join(to).replace(/^-+|-+$/g,"")||r.content;
+  r.name=compose(r)}
+ $("k-msg").textContent=`已改 ${n-skip} 个`+(skip?`；${skip} 个手动改过名称的没有改时间、版本等`:"")+"。确认归档后才会执行。";drawPlan()};
 $("p-go").onclick=guard(async()=>{
- const go=planRows.filter(r=>r.cb.checked);$("p-go").disabled=true;$("p-n").textContent="正在归档，请稍等…";
- try{const r=await api("apply",{list:go.map(r=>({id:r.x.id,dir:r.dir.value,name:r.name.value}))});
-  let bad=0;for(const d of r.done){const w=go.find(g=>g.x.id==d.id);if(d.ok){sel.delete(d.id);w.tr.remove();planRows=planRows.filter(q=>q!=w)}else{bad++;w.res.textContent=d.msg}}
-  say(`已归档 ${r.done.length-bad} 个`+(bad?`，${bad} 个没有成功`:"")+"。可以在“操作记录”里撤销。"+(r.warn||""),bad||r.warn);
+ const go=planRows.filter(r=>r.on),by=new Map(go.map(r=>[r.x.id,r]));$("p-go").disabled=true;let bad=0,ok=0,batch=0,warn="";
+ try{for(let i=0;i<go.length;i+=200){$("p-n").textContent=`正在归档 ${i} / ${go.length}…`;
+   const r=await api("apply",{batch,more:i+200<go.length,list:go.slice(i,i+200).map(r=>({id:r.x.id,dir:r.dir,name:r.name}))});batch=r.batch;warn=r.warn||"";
+   for(const d of r.done){const w=by.get(d.id);if(d.ok){ok++;sel.delete(d.id);w.done=true}else{bad++;w.err=d.msg}}}
+  planRows=planRows.filter(r=>!r.done);if(bad)drawPlan();
+  say(`已归档 ${ok} 个`+(bad?`，${bad} 个没有成功，原因写在预览里`:"")+"。可以在“操作记录”里撤销。"+warn,bad||warn);
   if(!bad)$("d-plan").close();await load()}
  catch(e){$("d-plan").close();throw e}finally{cnt()}});
+
+let gRows=[];
+const gRow=(t,on,n,ex)=>{const cb=el("input",{type:"checkbox",checked:on,"aria-label":"使用这条规则"}),area=el("input",{type:"text",value:t.area,list:"dirs","aria-label":"一级分类"}),topic=el("input",{type:"text",value:t.topic,"aria-label":"主题"}),kw=el("input",{type:"text",value:t.keywords.join(", "),"aria-label":"关键词"}),c=el("td",{className:"n"},n??"");
+ return{cb,area,topic,kw,c,tr:el("tr",{},el("td",{},cb),el("td",{},area),el("td",{},topic),el("td",{},kw),c,el("td",{className:"path"},ex||""))}};
+const drawG=()=>$("g-rows").replaceChildren(...gRows.map(r=>r.tr));
+async function rulesDlg(sug){
+ const g=await api("rules");gRows=g.topics.map(t=>gRow(t,true));$("g-label").value=g.subject_label;$("g-vals").value=g.subject_values.join("\n");$("g-kw").value=g.name_only_keywords.join("\n");
+ $("g-err").textContent="";$("g-prev").replaceChildren();$("g-subs").replaceChildren();$("g-help").textContent="从上往下匹配，先看文件名，再看所在文件夹。都对不上的文件按原文件夹名归类。";
+ drawG();$("d-rules").showModal();if(sug)await suggest();else await tryG()}
+async function suggest(){
+ $("g-help").textContent="正在分析文件名和文件夹…";const h=await api("suggest"),have=new Set(gRows.map(r=>r.topic.value));const add=h.topics.filter(t=>!have.has(t.topic));
+ gRows=[...add.map(t=>gRow(t,true,t.count,(t.from=="dir"?"来自文件夹名：":"来自文件名：")+t.examples.join("；"))),...gRows];drawG();
+ $("g-help").textContent=add.length?`根据 ${h.total} 个文件的名称，建议新增 ${add.length} 个主题，排在最前面。不合适的取消勾选，名称和分类可以直接改。只用了名称，没有读内容。`:`分析了 ${h.total} 个文件的名称，没有找到需要新增的主题。`;
+ $("g-subs").replaceChildren(...h.subjects.map(s=>el("button",{style:"margin:6px 6px 0 0;white-space:normal;text-align:left",onclick:()=>{$("g-label").value=s.label;$("g-vals").value=s.values.join("\n");tryG()}},`用“${s.label}”：${s.values.slice(0,4).join("、")}${s.values.length>4?" 等 "+s.values.length+" 个":""}，涉及 ${s.count} 个文件`)));
+ await tryG()}
+const words=v=>v.split(/[,，、\n]/).map(x=>x.trim()).filter(Boolean);
+const draft=()=>({topics:gRows.filter(r=>r.cb.checked).map(r=>({area:r.area.value.split("/")[0],topic:r.topic.value,keywords:words(r.kw.value)})),subject_label:$("g-label").value,subject_values:lines($("g-vals").value),name_only_keywords:lines($("g-kw").value)});
+async function tryG(){$("g-err").textContent="";try{
+ const p=await api("rules_preview",draft());let k=0;for(const r of gRows){const live=r.cb.checked&&r.topic.value.trim()&&words(r.kw.value).length;r.c.textContent=live?p.counts[k++]:""}
+ $("g-prev").replaceChildren(el("p",{},`试算：${p.total} 个文件里，${p.by_rule} 个能按规则归类，${p.by_dir} 个按原文件夹名归类，${p.by_kind} 个只能按文件类型归类`+(p.none?`，${p.none} 个认不出`:"")+`；${p.no_time} 个没有时间`+($("g-label").value?`；${p.with_subject} 个认出了${$("g-label").value}`:"")+"。"),
+  p.samples.length?el("div",{className:"wrap"},el("table",{},el("thead",{},el("tr",{},el("th",{},"原名称"),el("th",{},"建议位置"),el("th",{},"建议名称"))),el("tbody",{},...p.samples.map(s=>el("tr",{},...s.map(x=>el("td",{},x))))))):null)}
+ catch(e){$("g-err").textContent=e.message}}
+$("b-rules").onclick=guard(()=>rulesDlg(false));$("g-sug").onclick=guard(suggest);$("g-try").onclick=tryG;
+$("g-add").onclick=()=>{gRows.unshift(gRow({area:st.areas[0],topic:"",keywords:[]},true));drawG();gRows[0].topic.focus()};
+$("g-save").onclick=async()=>{$("g-err").textContent="";try{await api("rules_save",draft());$("d-rules").close();sel.clear();await watch()}catch(e){$("g-err").textContent=e.message}};
 
 const touched=new Set();["status","people","breed","note"].forEach(k=>$("m-"+k).addEventListener("input",()=>touched.add(k)));
 let drop=new Set();
 $("b-meta").onclick=()=>{
- touched.clear();drop=new Set();const v=[...sel.values()];$("m-help").textContent=`会应用到选中的 ${v.length} 个文件。没有改的项目保持原样。`;$("m-add").value="";$("m-sens").value="";
+ touched.clear();drop=new Set();const v=[...sel.values()].filter(Boolean);$("m-help").textContent=`会应用到选中的 ${sel.size} 个文件。没有改的项目保持原样。`;$("m-add").value="";$("m-sens").value="";
  for(const k of["status","people","breed","note"]){const s=new Set(v.map(i=>i[k]));$("m-"+k).value=s.size==1?[...s][0]:"";if(k!="people")$("m-"+k).placeholder=s.size>1?"各文件不同":""}
  $("m-tags").replaceChildren(...[...new Set(v.flatMap(i=>i.tags))].map(t=>el("label",{style:"margin-right:12px"},el("input",{type:"checkbox",checked:true,onchange:e=>e.target.checked?drop.delete(t):drop.add(t)})," "+t)));
  $("d-meta").showModal()};
@@ -207,7 +280,7 @@ $("m-go").onclick=guard(async()=>{
  $("d-meta").close();const r=await api("meta",b);sel.clear();await load();say("已保存。"+(b.sens===false?"内容会在下次扫描时读取。":"")+(r.warn||""),r.warn)});
 
 $("b-r").onclick=guard(async()=>{
- const v=[...sel.values()],q=s=>JSON.stringify(s.replace(/\\/g,"/"));
+ const v=[...sel.values()];if(v.some(i=>!i))throw Error("一次只能复制当前页选中的文件。");const q=s=>JSON.stringify(s.replace(/\\/g,"/"));
  const rd=i=>["xlsx","xls","xlsm"].includes(i.ext)?`readxl::read_excel(${q(i.path)})`:i.ext=="csv"?`read.csv(${q(i.path)})`:i.ext=="rds"?`readRDS(${q(i.path)})`:null;
  const t=v.length==1&&rd(v[0])?"dat <- "+rd(v[0]):"files <- c(\n"+v.map(i=>"  "+q(i.path)).join(",\n")+"\n)";
  await navigator.clipboard.writeText(t);say("已复制，到 RStudio 里粘贴即可。")});
@@ -225,10 +298,10 @@ $("b-proj").onclick=()=>{$("n-err").textContent="";$("d-proj").showModal()};
 $("f-proj").onsubmit=async e=>{e.preventDefault();try{const r=await api("project",{name:$("n-name").value});$("d-proj").close();$("n-name").value="";say("已新建："+r.path);await scan()}catch(x){$("n-err").textContent=x.message}};
 
 $("b-set").onclick=()=>{$("setup").hidden=false;$("app").hidden=true;$("s-cancel").hidden=$("s-rules").hidden=$("s-idx").hidden=false;$("s-demo").hidden=true;
- $("s-lib").value=st.root;$("s-src").value=st.sources.join("\n");$("s-skip").value=st.skip.join("\n");$("s-kw").textContent=`名称里含有 ${st.keywords.join("、")} 的文件，只登记名称，不读内容。这些词可以在规则文件里改。`};
+ $("s-imp").value="";$("s-lib").value=st.root;$("s-src").value=st.sources.join("\n");$("s-skip").value=st.skip.join("\n");$("s-kw").textContent=`名称里含有 ${st.keywords.join("、")} 的文件，只登记名称，不读内容。这些词可以在规则文件里改。`};
 $("s-cancel").onclick=()=>{$("setup").hidden=true;$("app").hidden=false};
 $("s-rules").onclick=guard(()=>api("open",{what:"rules"}));$("s-idx").onclick=guard(()=>api("open",{what:"index"}));
-$("f-set").onsubmit=async e=>{e.preventDefault();$("s-err").textContent="";try{await api("setup",{library:$("s-lib").value,sources:lines($("s-src").value),skip:lines($("s-skip").value)});sel.clear();await watch()}catch(x){$("s-err").textContent=x.message}};
+$("f-set").onsubmit=async e=>{e.preventDefault();$("s-err").textContent="";try{await api("setup",{library:$("s-lib").value,sources:lines($("s-src").value),skip:lines($("s-skip").value),rules_from:$("s-imp").value});sel.clear();await watch()}catch(x){$("s-err").textContent=x.message}};
 $("s-demo").onclick=async()=>{try{await api("demo");await watch()}catch(x){$("s-err").textContent=x.message}};
 async function scan(){await api("scan");await watch()}
 $("b-scan").onclick=guard(scan);

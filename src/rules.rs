@@ -1,31 +1,47 @@
 //! 规则文件，以及从文件名和路径识别时间、场别、内容、版本、主题。
 use chrono::NaiveDate;
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
 pub const DEFAULT: &str = include_str!("../assets/rules.toml");
 pub const INDEX_DIR: &str = "99_索引";
 
-#[derive(Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Topic {
     pub area: String,
     pub topic: String,
     pub keywords: Vec<String>,
 }
 
-#[derive(Deserialize, Clone)]
+fn old_many() -> String {
+    "多场".into()
+}
+
+/// 规则文件。别名和缺省值用来读第一版的规则文件。
+#[derive(Deserialize, Clone, PartialEq, Debug)]
 pub struct RulesFile {
     pub inbox: String,
     pub archive_dir: String,
     pub areas: Vec<String>,
+    #[serde(default)]
+    pub fallback_area: String,
     pub project_area: String,
     pub project_subdirs: Vec<String>,
     pub project_keep_name: Vec<String>,
-    pub farms: Vec<String>,
-    pub farm_pattern: String,
-    pub farm_many: String,
-    pub farm_none: String,
+    /// 自定义维度的名称，例如“门店”。空表示不用
+    #[serde(default)]
+    pub subject_label: String,
+    #[serde(default, alias = "farms")]
+    pub subject_values: Vec<String>,
+    #[serde(default, alias = "farm_pattern")]
+    pub subject_pattern: String,
+    #[serde(default = "old_many", alias = "farm_many")]
+    pub subject_many: String,
+    #[serde(alias = "farm_none")]
+    pub subject_none: String,
+    #[serde(default)]
+    pub time_optional: bool,
     pub form_pattern: String,
     pub ignore_dirs: Vec<String>,
     pub ignore_file_prefix: Vec<String>,
@@ -33,25 +49,70 @@ pub struct RulesFile {
     pub topics: Vec<Topic>,
 }
 
+impl RulesFile {
+    /// 写回带说明的规则文件。说明文字取自默认规则，只替换各项的值。
+    pub fn render(&self) -> String {
+        let q = |s: &str| toml::Value::from(s).to_string();
+        let l = |v: &[String]| format!("[{}]", v.iter().map(|s| q(s)).collect::<Vec<_>>().join(", "));
+        let mut out = String::new();
+        for line in DEFAULT.replace("\r\n", "\n").lines() {
+            if line.starts_with("[[topics]]") {
+                break;
+            }
+            let v = match line.split(" = ").next().unwrap_or("") {
+                "inbox" => q(&self.inbox),
+                "archive_dir" => q(&self.archive_dir),
+                "areas" => l(&self.areas),
+                "fallback_area" => q(&self.fallback_area),
+                "project_area" => q(&self.project_area),
+                "project_subdirs" => l(&self.project_subdirs),
+                "project_keep_name" => l(&self.project_keep_name),
+                "subject_label" => q(&self.subject_label),
+                "subject_values" => l(&self.subject_values),
+                "subject_pattern" => q(&self.subject_pattern),
+                "subject_many" => q(&self.subject_many),
+                "subject_none" => q(&self.subject_none),
+                "time_optional" => self.time_optional.to_string(),
+                "form_pattern" => q(&self.form_pattern),
+                "ignore_dirs" => l(&self.ignore_dirs),
+                "ignore_file_prefix" => l(&self.ignore_file_prefix),
+                "name_only_keywords" => l(&self.name_only_keywords),
+                _ => {
+                    out.push_str(line);
+                    out.push('\n');
+                    continue;
+                }
+            };
+            out.push_str(&format!("{} = {v}\n", line.split(" = ").next().unwrap()));
+        }
+        for t in &self.topics {
+            out.push_str(&format!("[[topics]]\narea = {}\ntopic = {}\nkeywords = {}\n", q(&t.area), q(&t.topic), l(&t.keywords)));
+        }
+        out
+    }
+}
+
 pub struct Rules {
     pub f: RulesFile,
-    farm_re: Regex,
+    subject_re: Option<Regex>,
     form_re: Regex,
 }
 
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct Parsed {
     pub time: String,
-    pub farm: String,
+    pub subject: String,
     pub content: String,
     pub version: String,
     pub form_no: String,
     pub area: String,
     pub topic: String,
-    /// 名称已经符合“时间_场别_内容_版本”
+    /// 业务和主题的依据：location 所在位置、rule 规则、dir 原文件夹名、kind 文件类型、空串表示没认出
+    pub basis: &'static str,
+    /// 名称已经符合规则
     pub canonical: bool,
-    /// 文件名和文件夹里的场别不一致
-    pub farm_conflict: bool,
+    /// 文件名和文件夹里的自定义维度不一致
+    pub subject_conflict: bool,
 }
 
 impl Parsed {
@@ -66,6 +127,9 @@ static DAY: LazyLock<Regex> = LazyLock::new(|| {
 static DAY8: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"((?:19|20)\d{2})(\d{2})(\d{2})").unwrap());
 static WEEK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"((?:19|20)\d{2})\s*(?:年\s*第?|[Ww]|[.\-_]?\s*第)\s*(\d{1,2})\s*周?").unwrap());
+static QUARTER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"((?:19|20)\d{2})\s*(?:年度?|[.\-_])?\s*(?:[Qq]([1-4])|第?([一二三四1-4])季度?)").unwrap()
+});
 static MONTH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"((?:19|20)\d{2})\s*[年.\-/_]\s*(\d{1,2})\s*(?:月份?)?").unwrap());
 static MONTH6: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"((?:19|20)\d{2})(\d{2})").unwrap());
@@ -73,12 +137,12 @@ static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"((?:19|20)\d{2})\s*
 static MD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?").unwrap());
 static M_ONLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,2})\s*月份?").unwrap());
 static W_ONLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"第?\s*(\d{1,2})\s*周").unwrap());
-static CANON_TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{8}|\d{6}|\d{4}W\d{2}|\d{4})$").unwrap());
+static CANON_TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{8}|\d{6}|\d{4}W\d{2}|\d{4}Q[1-4]|\d{4})$").unwrap());
 static CANON_VER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^v\d{2,3}$").unwrap());
 static VER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^A-Za-z0-9])([vV](\d{1,2})(?:\.\d+)*)(?:$|[^0-9A-Za-z])").unwrap());
 static COPY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\s*[(（]\d{1,3}[)）]|\s*-?\s*副本|最终版?\d*|定稿版?|终稿").unwrap()
+    Regex::new(r"\s*[(（]\d{1,3}[)）]|\s*-?\s*副本|最终版?\d*|定稿版?|终稿|(?i:\s*-\s*copy\b|[\s_-]+final\d*\b)").unwrap()
 });
 
 type Span = (usize, usize);
@@ -95,6 +159,9 @@ fn valid_time(t: &str) -> bool {
     if t.contains('W') {
         return (1..=53).contains(&n(5..7));
     }
+    if t.contains('Q') {
+        return true;
+    }
     match t.len() {
         8 => NaiveDate::from_ymd_opt(n(0..4) as i32, n(4..6), n(6..8)).is_some(),
         6 => (1..=12).contains(&n(4..6)),
@@ -106,10 +173,14 @@ fn valid_time(t: &str) -> bool {
 /// 在一段文字里找带年份的时间，优先更精确的写法。
 fn find_time(s: &str) -> Option<(String, Span)> {
     type Build = fn(&regex::Captures) -> String;
-    let list: [(&Regex, Build); 6] = [
+    let list: [(&Regex, Build); 7] = [
         (&DAY, |c| format!("{}{:0>2}{:0>2}", &c[1], &c[2], &c[3])),
         (&DAY8, |c| format!("{}{}{}", &c[1], &c[2], &c[3])),
         (&WEEK, |c| format!("{}W{:0>2}", &c[1], &c[2])),
+        (&QUARTER, |c| {
+            let n = c.get(2).or(c.get(3)).map_or("1", |m| m.as_str());
+            format!("{}Q{}", &c[1], match n { "一" => "1", "二" => "2", "三" => "3", "四" => "4", x => x })
+        }),
         (&MONTH, |c| format!("{}{:0>2}", &c[1], &c[2])),
         (&MONTH6, |c| format!("{}{}", &c[1], &c[2])),
         (&YEAR, |c| c[1].to_string()),
@@ -122,7 +193,7 @@ fn find_time(s: &str) -> Option<(String, Span)> {
                 continue;
             }
             // “2022-16周”不是月；“2022.1.5版”之类由上面的日处理
-            if i == 3 && s[m.end()..].trim_start().starts_with('周') {
+            if i == 4 && s[m.end()..].trim_start().starts_with('周') {
                 continue;
             }
             if !digit_edges(s, m.start(), m.end()) {
@@ -189,23 +260,58 @@ pub fn split_ext(name: &str) -> (&str, &str) {
 impl Rules {
     pub fn parse_toml(text: &str) -> Result<Rules, String> {
         let text = text.trim_start_matches('\u{feff}');
-        let f: RulesFile = toml::from_str(text).map_err(|e| format!("规则文件写法有误：{e}"))?;
+        let mut f: RulesFile = toml::from_str(text).map_err(|e| format!("规则文件写法有误：{e}"))?;
+        if text.lines().any(|l| l.starts_with("farm")) && f.subject_label.is_empty() {
+            f.subject_label = "场别".into();
+        }
+        Rules::new(f)
+    }
+
+    pub fn new(f: RulesFile) -> Result<Rules, String> {
         for d in f.areas.iter().chain([&f.inbox, &f.archive_dir]) {
             crate::archive::check_segment(d).map_err(|e| format!("规则文件里的文件夹名“{d}”不能用：{e}"))?;
         }
-        let farm_re = Regex::new(&f.farm_pattern).map_err(|e| format!("farm_pattern 有误：{e}"))?;
-        let form_re = Regex::new(&f.form_pattern).map_err(|e| format!("form_pattern 有误：{e}"))?;
-        Ok(Rules { f, farm_re, form_re })
-    }
-
-    fn farms_in(&self, s: &str) -> Vec<(String, Span)> {
-        let mut v: Vec<(String, Span)> = vec![];
-        for f in &self.f.farms {
-            for (i, m) in s.match_indices(f.as_str()) {
-                v.push((f.clone(), (i, i + m.len())));
+        for v in &f.subject_values {
+            crate::archive::check_segment(v).map_err(|e| format!("“{v}”不能用在文件名里：{e}"))?;
+            if v.contains('_') {
+                return Err(format!("“{v}”里不能有下划线，下划线用来分隔文件名各段"));
             }
         }
-        for m in self.farm_re.find_iter(s) {
+        for t in &f.topics {
+            if !f.areas.contains(&t.area) {
+                return Err(format!("主题“{}”的一级分类“{}”不在 areas 里", t.topic, t.area));
+            }
+            crate::archive::check_segment(&t.topic).map_err(|e| format!("主题“{}”不能用：{e}", t.topic))?;
+        }
+        if !f.fallback_area.is_empty() && !f.areas.contains(&f.fallback_area) {
+            return Err(format!("fallback_area“{}”不在 areas 里", f.fallback_area));
+        }
+        let subject_re = if f.subject_pattern.is_empty() {
+            None
+        } else {
+            Some(Regex::new(&f.subject_pattern).map_err(|e| format!("subject_pattern 有误：{e}"))?)
+        };
+        let form_re = Regex::new(&f.form_pattern).map_err(|e| format!("form_pattern 有误：{e}"))?;
+        Ok(Rules { f, subject_re, form_re })
+    }
+
+    fn subjects_in(&self, s: &str) -> Vec<(String, Span)> {
+        let mut v: Vec<(String, Span)> = vec![];
+        if !self.has_subject() {
+            return v;
+        }
+        // 长的先认，“东城二店”不会被“城二店”抢走
+        let mut names: Vec<&String> = self.f.subject_values.iter().filter(|x| !x.is_empty()).collect();
+        names.sort_by_key(|x| std::cmp::Reverse(x.len()));
+        for f in names {
+            for (i, m) in s.match_indices(f.as_str()) {
+                let sp = (i, i + m.len());
+                if !v.iter().any(|(_, (a, b))| sp.0 < *b && *a < sp.1) {
+                    v.push((f.clone(), sp));
+                }
+            }
+        }
+        for m in self.subject_re.iter().flat_map(|r| r.find_iter(s)) {
             if !v.iter().any(|(_, (a, b))| m.start() < *b && *a < m.end()) {
                 v.push((m.as_str().to_string(), (m.start(), m.end())));
             }
@@ -213,22 +319,39 @@ impl Rules {
         v
     }
 
-    fn one_farm(&self, found: &[(String, Span)]) -> String {
+    fn one_subject(&self, found: &[(String, Span)]) -> String {
         let mut names: Vec<&String> = found.iter().map(|x| &x.0).collect();
         names.sort();
         names.dedup();
         match names.len() {
             0 => String::new(),
             1 => names[0].clone(),
-            _ => self.f.farm_many.clone(),
+            _ => self.f.subject_many.clone(),
         }
     }
 
-    pub fn is_farm(&self, s: &str) -> bool {
-        s == self.f.farm_many
-            || s == self.f.farm_none
-            || self.f.farms.iter().any(|f| f == s)
-            || self.farm_re.find(s).is_some_and(|m| m.as_str() == s)
+    pub fn has_subject(&self) -> bool {
+        !self.f.subject_label.is_empty()
+    }
+
+    /// 按规则拼出不带扩展名的名称。时间为空时省略。
+    pub fn compose(&self, time: &str, subject: &str, content: &str, version: &str) -> String {
+        let mut v = vec![];
+        if !time.is_empty() {
+            v.push(time);
+        }
+        if self.has_subject() {
+            v.push(if subject.is_empty() { &self.f.subject_none } else { subject });
+        }
+        v.extend([content, version]);
+        v.join("_")
+    }
+
+    pub fn is_subject(&self, s: &str) -> bool {
+        s == self.f.subject_many
+            || s == self.f.subject_none
+            || self.f.subject_values.iter().any(|f| f == s)
+            || self.subject_re.as_ref().and_then(|r| r.find(s)).is_some_and(|m| m.as_str() == s)
     }
 
     /// 是否属于“只登记名称”。总文件夹的一级分类名不参与判断，否则整类都会命中。
@@ -254,6 +377,7 @@ impl Rules {
         if in_library && segs.first().is_some_and(|a| self.f.areas.iter().any(|x| x == a)) {
             p.area = segs[0].to_string();
             p.topic = segs.get(1).unwrap_or(&"").to_string();
+            p.basis = "location";
         } else {
             // 放在某个项目文件夹里的，先算这个项目的
             let project = segs.iter().rev().find_map(|s| self.match_topic(s).filter(|t| t.area == self.f.project_area));
@@ -261,25 +385,42 @@ impl Rules {
             if let Some(t) = hit {
                 p.area = t.area.clone();
                 p.topic = t.topic.clone();
+                p.basis = "rule";
+            } else if !self.f.fallback_area.is_empty() {
+                p.area = self.f.fallback_area.clone();
+                let own = if in_library { &segs[segs.len().min(1)..] } else { &segs[..] };
+                match own.iter().rev().map(|s| self.dir_topic(s)).find(|s| !s.is_empty()) {
+                    Some(d) => (p.topic, p.basis) = (d, "dir"),
+                    None => (p.topic, p.basis) = (kind(split_ext(name).1).to_string(), "kind"),
+                }
             }
         }
 
-        let path_farm = segs.iter().rev().map(|s| self.one_farm(&self.farms_in(s))).find(|f| !f.is_empty());
+        let path_subject = segs.iter().rev().map(|s| self.one_subject(&self.subjects_in(s))).find(|f| !f.is_empty());
 
         // 已经合规的名称直接拆开
-        let parts: Vec<&str> = stem.split('_').collect();
-        if parts.len() >= 4
-            && CANON_TIME.is_match(parts[0])
-            && valid_time(parts[0])
-            && self.is_farm(parts[1])
-            && CANON_VER.is_match(parts[parts.len() - 1])
-            && parts[2..parts.len() - 1].iter().all(|s| !s.is_empty() && !s.contains(' '))
+        let mut parts: Vec<&str> = stem.split('_').collect();
+        let version = parts.pop().filter(|v| CANON_VER.is_match(v));
+        let time = parts.first().copied().filter(|t| CANON_TIME.is_match(t) && valid_time(t));
+        let rest = &parts[(time.is_some() as usize).min(parts.len())..];
+        let (subject, rest) = match (self.has_subject(), rest.split_first()) {
+            (true, Some((s, r))) if self.is_subject(s) => (Some(*s), r),
+            _ => (None, rest),
+        };
+        if let Some(version) = version
+            && (time.is_some() || self.f.time_optional)
+            && (subject.is_some() || !self.has_subject())
+            && !rest.is_empty()
+            && rest.iter().all(|s| !s.is_empty() && !s.contains(' '))
         {
-            p.time = parts[0].into();
-            p.farm = parts[1].into();
-            p.content = parts[2..parts.len() - 1].join("_");
-            p.version = parts[parts.len() - 1].into();
+            p.time = time.unwrap_or_default().into();
+            p.subject = subject.unwrap_or_default().into();
+            p.content = rest.join("_");
+            p.version = version.into();
             p.canonical = true;
+            if p.time.is_empty() {
+                p.time = self.time_from_dirs(&segs, None);
+            }
         } else {
             let mut cut: Vec<Span> = vec![];
             let mut text = stem.to_string();
@@ -300,9 +441,9 @@ impl Rules {
                     cut.clear();
                 }
             }
-            let farms = self.farms_in(&text);
-            p.farm = self.one_farm(&farms);
-            cut.extend(farms.iter().map(|x| x.1));
+            let subject_values = self.subjects_in(&text);
+            p.subject = self.one_subject(&subject_values);
+            cut.extend(subject_values.iter().map(|x| x.1));
             if let Some(c) = VER.captures(&text) {
                 p.version = format!("v{:0>2}", &c[2]);
                 let m = c.get(1).unwrap();
@@ -321,14 +462,33 @@ impl Rules {
             out.push_str(&text[at..]);
             p.content = clean_segment(&out);
         }
-        match path_farm {
-            Some(f) if p.farm.is_empty() => p.farm = f,
+        match path_subject {
+            Some(f) if p.subject.is_empty() => p.subject = f,
             Some(f) => {
-                p.farm_conflict = f != p.farm && f != self.f.farm_many && p.farm != self.f.farm_many && p.farm != self.f.farm_none
+                p.subject_conflict = f != p.subject && f != self.f.subject_many && p.subject != self.f.subject_many && p.subject != self.f.subject_none
             }
             None => {}
         }
         p
+    }
+
+    /// 把文件夹名整理成主题：去掉序号、时间和自定义维度；没有实际含义的返回空串。
+    pub fn dir_topic(&self, seg: &str) -> String {
+        static NUM: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^\s*[(（]?\d{1,3}\s*(?:[)）.、\-_]+\s*|\s+)").unwrap());
+        static VAGUE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)^(?:其他|其它|杂项|零散.*|临时.*|常用.*|新建文件夹.*|未命名.*|桌面|下载|文档|文件|资料|数据|图片|照片|工作|工作文件|工作资料|工作相关|备份|旧|new folder.*|untitled.*|misc|other|others|temp|tmp|desktop|downloads?|documents?|files?|data|images?|backup|old|微信文件|filerecv|msgattach|file|\d+|[a-z]|.)$").unwrap()
+        });
+        let mut t = seg.to_string();
+        if let Some((_, (a, b))) = find_time(&t).or_else(|| find_partial(&t)) {
+            t.replace_range(a..b, " ");
+        }
+        for (_, (a, b)) in self.subjects_in(&t).into_iter().rev().take(1) {
+            t.replace_range(a..b, " ");
+        }
+        let t = NUM.replace(&t, "");
+        let t = clean_segment(&COPY.replace_all(&t, " "));
+        if VAGUE.is_match(&t) { String::new() } else { t.chars().take(40).collect() }
     }
 
     fn time_from_dirs(&self, segs: &[&str], mut partial: Option<String>) -> String {
@@ -352,15 +512,16 @@ impl Rules {
 
 pub fn kind(ext: &str) -> &'static str {
     match ext.to_lowercase().as_str() {
-        "xlsx" | "xls" | "xlsm" | "xlsb" | "csv" | "tsv" | "et" => "表格",
-        "doc" | "docx" | "wps" | "txt" | "md" | "rtf" => "文档",
+        "xlsx" | "xls" | "xlsm" | "xlsb" | "xltx" | "csv" | "tsv" | "et" | "ods" | "numbers" => "表格",
+        "doc" | "docx" | "docm" | "dotx" | "wps" | "txt" | "md" | "rtf" | "odt" | "pages" | "html" | "htm" | "epub" => "文档",
         "pdf" => "PDF",
-        "ppt" | "pptx" | "dps" => "演示",
-        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "webp" => "图片",
-        "r" | "rmd" | "qmd" | "rproj" | "py" | "sql" | "sas" | "f90" => "脚本",
-        "rds" | "rdata" | "db" | "sqlite" | "dat" | "ped" | "vcf" | "bed" | "bim" | "fam" => "数据",
+        "ppt" | "pptx" | "pptm" | "pps" | "ppsx" | "potx" | "dps" | "key" | "odp" => "演示",
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "webp" | "svg" | "psd" | "ai" | "raw" | "dwg" | "dxf" => "图片",
+        "r" | "rmd" | "qmd" | "rproj" | "py" | "ipynb" | "sql" | "sas" | "f90" | "m" | "jl" | "do" | "sh" | "js" => "脚本",
+        "rds" | "rdata" | "json" | "xml" | "parquet" | "feather" | "sav" | "dta" | "sas7bdat" | "mat" | "h5" | "accdb" | "mdb" | "db" | "sqlite" | "dat" | "ped" | "vcf" | "bed" | "bim" | "fam" => "数据",
         "zip" | "rar" | "7z" | "gz" | "tar" => "压缩包",
-        "mp4" | "avi" | "mov" | "mp3" | "wav" | "m4a" => "音视频",
+        "eml" | "msg" => "邮件",
+        "mp4" | "avi" | "mkv" | "wmv" | "mov" | "mp3" | "wav" | "m4a" => "音视频",
         _ => "其他",
     }
 }
@@ -369,7 +530,47 @@ pub fn kind(ext: &str) -> &'static str {
 mod tests {
     use super::*;
     fn r() -> Rules {
+        Rules::parse_toml(crate::tests::EXAMPLE).unwrap()
+    }
+    fn g() -> Rules {
         Rules::parse_toml(DEFAULT).unwrap()
+    }
+
+    #[test]
+    fn generic_defaults() {
+        for (path, time, area, topic, content, name) in [
+            ("客户资料/宏远贸易/2024年3月对账单.xlsx", "202403", "20_业务", "宏远贸易", "对账单", "202403_对账单_v01"),
+            ("Marketing/2024-05-01 Launch Plan final.pptx", "20240501", "20_业务", "Marketing", "Launch-Plan", "20240501_Launch-Plan_v01"),
+            ("新建文件夹/2023年第三季度销售分析.pptx", "2023Q3", "20_业务", "演示", "销售分析", "2023Q3_销售分析_v01"),
+            ("03、装修方案/效果图 (2).psd", "", "20_业务", "装修方案", "效果图", "效果图_v01"),
+            ("行政/2022年会议纪要V2.docx", "2022", "50_行政", "会议", "会议纪要", "2022_会议纪要_v02"),
+            ("a.bin", "", "20_业务", "其他", "a", "a_v01"),
+        ] {
+            let p = g().parse(path, false);
+            assert_eq!((&*p.time, &*p.area, &*p.topic, &*p.content), (time, area, topic, content), "{path}");
+            let v = if p.version.is_empty() { "v01" } else { &p.version };
+            let n = g().compose(&p.time, &p.subject, &p.content, v);
+            assert_eq!(n, name);
+            assert!(g().parse(&format!("20_业务/x/{n}.xlsx"), true).canonical, "{n}");
+        }
+    }
+
+    #[test]
+    fn render_round_trip() {
+        for text in [DEFAULT, crate::tests::EXAMPLE] {
+            let a = Rules::parse_toml(text).unwrap().f;
+            let b = Rules::parse_toml(&a.render()).unwrap().f;
+            assert_eq!(a, b);
+        }
+        let mut f = g().f;
+        f.subject_values = vec!["a\"b'c".into(), "中文\\x".into()];
+        assert_eq!(toml::from_str::<RulesFile>(&f.render()).unwrap(), f);
+    }
+
+    #[test]
+    fn first_version_file_still_reads() {
+        let a = Rules::parse_toml(crate::tests::EXAMPLE).unwrap();
+        assert_eq!((&*a.f.subject_label, a.f.time_optional, &*a.f.fallback_area), ("场别", false, ""));
     }
     fn p(s: &str) -> Parsed {
         r().parse(s, false)
@@ -378,12 +579,12 @@ mod tests {
     #[test]
     fn plan_examples() {
         let a = p("土壤/2021年7月6日-西河二场-土壤检测送样表.xlsx");
-        assert_eq!((&*a.time, &*a.farm, &*a.content, &*a.topic), ("20210706", "西河二场", "土壤检测送样表", "土壤检测"));
+        assert_eq!((&*a.time, &*a.subject, &*a.content, &*a.topic), ("20210706", "西河二场", "土壤检测送样表", "土壤检测"));
         let b = p("FM-QA-001[1]东山一场2021年20周病虫害汇总.xls");
-        assert_eq!((&*b.time, &*b.farm, &*b.content), ("2021W20", "东山一场", "病虫害汇总"));
+        assert_eq!((&*b.time, &*b.subject, &*b.content), ("2021W20", "东山一场", "病虫害汇总"));
         assert_eq!(b.form_no, "FM-QA-001[1]");
         let c = p("2020年11月果园例会纪要.xlsx");
-        assert_eq!((&*c.time, &*c.farm, &*c.content), ("202011", "", "果园例会纪要"));
+        assert_eq!((&*c.time, &*c.subject, &*c.content), ("202011", "", "果园例会纪要"));
     }
 
     #[test]
@@ -408,11 +609,11 @@ mod tests {
     }
 
     #[test]
-    fn farm_and_version() {
-        assert!(p("西河一场/2022年13周东山一场异常.xls").farm_conflict);
-        assert_eq!(p("西河一场/2022年13周东山一场异常.xls").farm, "东山一场");
-        assert_eq!(p("东山一场和西河二场对比.xlsx").farm, "多场");
-        assert_eq!(p("南岭三场记录.xlsx").farm, "南岭三场");
+    fn subject_and_version() {
+        assert!(p("西河一场/2022年13周东山一场异常.xls").subject_conflict);
+        assert_eq!(p("西河一场/2022年13周东山一场异常.xls").subject, "东山一场");
+        assert_eq!(p("东山一场和西河二场对比.xlsx").subject, "多场");
+        assert_eq!(p("南岭三场记录.xlsx").subject, "南岭三场");
         let a = p("产量汇总 最终版2 (1).xlsx");
         assert_eq!((&*a.content, &*a.version), ("产量汇总", ""));
         assert_eq!(p("方案 V2.1.docx").version, "v02");

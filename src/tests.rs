@@ -5,6 +5,29 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// 示例规则保留第一版的写法，同时用来确认旧规则文件仍能读取
+pub const EXAMPLE: &str = include_str!("../examples/规则-多场所.toml");
+
+const FILES: &[(&str, &str)] = &[
+    ("土壤/2021年7月6日-西河二场-土壤检测送样表.xlsx", "a1"),
+    ("土壤/2021年7月6日-西河二场-土壤检测送样表 - 副本.xlsx", "a1"),
+    ("土壤/2023年/西河一场/5月土壤检测.xlsx", "a2"),
+    ("土壤/2023年/西河一场/2023年6月东山一场土壤检测结果.xlsx", "a3"),
+    ("病虫害/FM-QA-001[1]东山一场2021年20周病虫害汇总.xls", "a4"),
+    ("水质/20200905_东山一场_水质结果_v02.csv", "id,ph\n1,7.1\n"),
+    ("汇报/2020年度果园工作总结 最终版2.pptx", "a5"),
+    ("会议/2020年11月果园例会纪要.xlsx", "a6"),
+    ("采购/2024.3.8试剂采购计划.xlsx", "a7"),
+    ("采购/2024年设备采购合同.pdf", "secret1"),
+    ("采购/发票/001.jpg", "secret2"),
+    ("绩效/2024年1月绩效表.xlsx", "secret3"),
+    ("其他/各系统账号.txt", "secret4"),
+    ("其他/新建文档(3).docx", "a8"),
+    ("其他/品种对比2024/气象站导出.csv", "day,rain\n1,10.2\n2,11.5\n"),
+    ("其他/品种对比2024/分析.R", "x <- 1\n"),
+    ("私人/日记.txt", "private"),
+];
+
 struct T {
     dir: PathBuf,
     lib: Lib,
@@ -18,7 +41,9 @@ fn setup(name: &str) -> T {
     let dir = std::env::temp_dir().join(format!("worklib-test-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let src = dir.join("旧");
-    demo::write(&src, demo::FILES).unwrap();
+    demo::write(&src, FILES).unwrap();
+    fs::create_dir_all(dir.join("库/99_索引")).unwrap();
+    fs::write(dir.join("库/99_索引/规则.toml"), EXAMPLE).unwrap();
     let mut lib = Lib::open(&dir.join("库").to_string_lossy(), true).unwrap();
     lib.set = Settings { sources: vec![src.to_string_lossy().into()], skip: vec!["私人".into()] };
     T { dir, lib }
@@ -71,9 +96,9 @@ fn scan_dups_and_privacy() {
 
     let r = index::search(&v, &Query { q: "土壤检测 西河二场 2021".into(), ..Default::default() });
     assert_eq!(r.total, 2);
-    let r = index::search(&v, &Query { filters: [("farm".to_string(), vec!["东山一场".to_string()])].into(), ..Default::default() });
+    let r = index::search(&v, &Query { filters: [("subject".to_string(), vec!["东山一场".to_string()])].into(), ..Default::default() });
     assert_eq!(r.total, 3);
-    assert!(r.facets["farm"].len() > 1, "同一维度仍能看到其他选项");
+    assert!(r.facets["subject"].len() > 1, "同一维度仍能看到其他选项");
     let r = index::search(&v, &Query { q: "采购合同".into(), ..Default::default() });
     assert_eq!((r.total, r.hidden), (0, 1));
 
@@ -121,7 +146,7 @@ fn archive_and_undo() {
     let c = t.lib.connect().unwrap();
     c.execute("INSERT INTO tags VALUES(?1,'重点')", [p.id]).unwrap();
     let list: Vec<Do> = plans.iter().filter(|p| p.ok).map(doit).collect();
-    let (batch, done) = archive::apply(&t.lib, &v, &list).unwrap();
+    let (batch, done) = archive::apply(&t.lib, &v, &list, 0).unwrap();
     assert!(done.iter().all(|d| d.ok), "{:?}", done.iter().map(|d| &d.msg).collect::<Vec<_>>());
     assert_eq!(before, t.snapshot(), "原文件夹不能有任何变化");
     let dst = t.at("20_检测化验/土壤检测/2021/20210706_西河二场_土壤检测送样表_v01.xlsx");
@@ -132,7 +157,7 @@ fn archive_and_undo() {
     assert!(v.iter().any(|i| i.archived));
 
     // 再归档一次：已有同名，不覆盖
-    let (_, again) = archive::apply(&t.lib, &v, &list[..1]).unwrap();
+    let (_, again) = archive::apply(&t.lib, &v, &list[..1], 0).unwrap();
     assert!(!again[0].ok);
 
     // 改过的那份不撤销，其余撤销
@@ -155,7 +180,7 @@ fn inbox_move_undo_and_rename() {
     let plans = archive::plan(&t.lib, &v, &ids);
     assert_eq!(plans.len(), 2);
     assert!(plans.iter().all(|p| p.kind == "move" && p.ok), "{:?}", plans.iter().map(|p| &p.warn).collect::<Vec<_>>());
-    let (batch, done) = archive::apply(&t.lib, &v, &plans.iter().map(doit).collect::<Vec<_>>()).unwrap();
+    let (batch, done) = archive::apply(&t.lib, &v, &plans.iter().map(doit).collect::<Vec<_>>(), 0).unwrap();
     assert!(done.iter().all(|d| d.ok));
     let a = t.at("10_生产记录/产量记录/2024/20240520_东山一场_产量记录_v01.xlsx");
     assert!(a.exists());
@@ -184,7 +209,7 @@ fn bad_targets_refused() {
         ("别的", "a.csv"), ("", "a.csv"), ("20_检测化验", "a.exe"), ("20_检测化验", "CON.csv"), ("20_检测化验", "a/b.csv"),
         ("20_检测化验/x ", "../a.csv"),
     ] {
-        let (_, r) = archive::apply(&t.lib, &v, &[Do { id, dir: d.into(), name: n.into() }]).unwrap();
+        let (_, r) = archive::apply(&t.lib, &v, &[Do { id, dir: d.into(), name: n.into() }], 0).unwrap();
         assert!(!r[0].ok, "{d} {n}");
     }
 }
@@ -217,7 +242,41 @@ fn very_long_paths() {
     assert!(t.src(&deep).to_string_lossy().chars().count() > 260);
     let v = t.scan();
     let i = find(&v, "很深的表");
-    let (_, r) = archive::apply(&t.lib, &v, &[Do { id: i.id, dir: deep[..deep.rfind('/').unwrap()].replace("土壤", "20_检测化验"), name: "x.xlsx".into() }]).unwrap();
+    let (_, r) = archive::apply(&t.lib, &v, &[Do { id: i.id, dir: deep[..deep.rfind('/').unwrap()].replace("土壤", "20_检测化验"), name: "x.xlsx".into() }], 0).unwrap();
     assert!(r[0].ok, "{}", r[0].msg);
     assert!(t.scan().iter().any(|i| i.root == LIB && i.name == "x.xlsx"));
+}
+
+#[test]
+fn generic_library_bulk() {
+    let mut t = setup("bulk");
+    let rp = t.at("99_索引/规则.toml");
+    fs::write(&rp, crate::rules::DEFAULT).unwrap();
+    let set = t.lib.set.clone();
+    t.lib = Lib::open(&t.lib.root, true).unwrap();
+    t.lib.set = set;
+    demo::write(
+        &t.dir.join("旧"),
+        &[("客户/A/方案.docx", "1"), ("客户/A/方案 (1).docx", "2"), ("客户/A/方案 (2).docx", "3"), ("网站/package.json", "{}"), ("网站/src/首页.js", "x")],
+    )
+    .unwrap();
+    let v = t.scan();
+    let before = t.snapshot();
+    let ids = index::search_ids(&v, &Query { q: "客户".into(), ..Default::default() });
+    assert_eq!(ids.len(), 3);
+    let p = archive::plan(&t.lib, &v, &ids);
+    let mut names: Vec<&str> = p.iter().map(|p| &*p.name).collect();
+    names.sort();
+    assert_eq!(names, ["方案_v01.docx", "方案_v02.docx", "方案_v03.docx"], "同名不同内容自动编号");
+    assert!(p.iter().all(|p| p.ok));
+    // 分两段执行算同一批
+    let l: Vec<Do> = p.iter().map(doit).collect();
+    let (b, _) = archive::apply(&t.lib, &v, &l[..2], 0).unwrap();
+    let (b2, _) = archive::apply(&t.lib, &t.lib.load_items().unwrap(), &l[2..], b).unwrap();
+    assert_eq!(b, b2);
+    let u = archive::undo(&t.lib, b).unwrap();
+    assert_eq!((u.len(), u.iter().all(|d| d.ok)), (3, true));
+    let js = archive::plan(&t.lib, &v, &[find(&v, "首页.js").id]);
+    assert!(!js[0].ok, "代码项目里的文件不默认勾选");
+    assert_eq!(before, t.snapshot());
 }

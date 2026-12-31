@@ -42,6 +42,18 @@ pub struct Plan {
     pub ok: bool,
     pub blocked: bool,
     pub warn: Vec<String>,
+    /// 名称各段，供网页批量修改后重新拼接；keep 表示保留原名
+    pub time: String,
+    pub subject: String,
+    pub content: String,
+    pub version: String,
+    pub ext: String,
+    pub mtime: i64,
+    pub keep: bool,
+}
+
+fn with_ext(stem: &str, ext: &str) -> String {
+    if ext.is_empty() { stem.into() } else { format!("{stem}.{ext}") }
 }
 
 pub fn plan(lib: &Lib, items: &[Item], ids: &[i64]) -> Vec<Plan> {
@@ -72,6 +84,13 @@ pub fn plan(lib: &Lib, items: &[Item], ids: &[i64]) -> Vec<Plan> {
                 ok: true,
                 blocked: false,
                 warn: vec![],
+                time: i.time.clone(),
+                subject: i.subject.clone(),
+                content: i.content.clone(),
+                version: if i.version.is_empty() { "v01".into() } else { i.version.clone() },
+                ext: rules::split_ext(&i.name).1.to_string(),
+                mtime: i.mtime,
+                keep: true,
             };
             let block = |p: &mut Plan, s: &str| {
                 (p.ok, p.blocked) = (false, true);
@@ -110,29 +129,33 @@ pub fn plan(lib: &Lib, items: &[Item], ids: &[i64]) -> Vec<Plan> {
             }
             let keep = i.kind == "图片" || (project && r.project_keep_name.iter().any(|d| p.dir.ends_with(d.as_str())));
             if !keep {
+                p.keep = false;
                 if i.time.is_empty() {
-                    p.ok = false;
-                    p.warn.push("找不到时间，请填写".into());
+                    p.ok &= r.time_optional;
+                    p.warn.push(if r.time_optional { "没有时间，名称里省略" } else { "找不到时间，请填写" }.into());
                 }
                 if i.content.is_empty() {
-                    p.ok = false;
-                    p.warn.push("文件名里没有内容说明，请填写".into());
+                    // 名称里只有时间、编号时，用主题当内容
+                    p.content = if i.topic.is_empty() { "未命名".into() } else { i.topic.clone() };
+                    p.warn.push(format!("文件名里没有内容说明，暂写“{}”", p.content));
                 }
-                let farm = if i.farm.is_empty() {
-                    p.warn.push(format!("没有场名，暂写“{}”", r.farm_none));
-                    &r.farm_none
-                } else {
-                    &i.farm
-                };
-                let ver = if i.version.is_empty() { "v01" } else { &i.version };
-                let time = if i.time.is_empty() { "时间" } else { &i.time };
-                let content = if i.content.is_empty() { "内容" } else { &i.content };
-                let ext = rules::split_ext(&i.name).1;
-                p.name = format!("{time}_{farm}_{content}_{ver}{}{ext}", if ext.is_empty() { "" } else { "." });
+                if lib.rules.has_subject() && i.subject.is_empty() {
+                    p.warn.push(format!("没有{}，暂写“{}”", r.subject_label, r.subject_none));
+                }
+                p.name = with_ext(&lib.rules.compose(&p.time, &p.subject, &p.content, &p.version), &p.ext);
             }
-            if i.flags.iter().any(|f| f == "场别不一致") {
+            match i.basis.as_str() {
+                "dir" => p.warn.push("没有对应规则，按原文件夹名归类".into()),
+                "kind" => p.warn.push("没有对应规则，按文件类型归类".into()),
+                _ => {}
+            }
+            if i.flags.iter().any(|f| f == "成套文件夹") {
                 p.ok = false;
-                p.warn.push("文件名和文件夹里的场不一致，请核对".into());
+                p.warn.push("属于成套文件夹，单独改名会打乱，建议整个文件夹一起复制".into());
+            }
+            if i.flags.iter().any(|f| f.ends_with("不一致")) {
+                p.ok = false;
+                p.warn.push(format!("文件名和文件夹里的{}不一致，请核对", r.subject_label));
             }
             if i.archived {
                 p.ok = false;
@@ -148,13 +171,33 @@ pub fn plan(lib: &Lib, items: &[Item], ids: &[i64]) -> Vec<Plan> {
                 }
             }
             if !p.dir.is_empty() {
-                let rel = format!("{}/{}", p.dir, p.name);
-                if fsx::exists(&join_rel(&lib.root, &rel)) {
-                    p.ok = false;
-                    p.warn.push("目标位置已有同名文件，请改名".into());
-                } else if p.ok && !names.insert(rel.to_lowercase()) {
-                    p.ok = false;
-                    p.warn.push("这一批里有同名文件，请改版本号".into());
+                let mut taken = |name: &str| {
+                    let rel = format!("{}/{}", p.dir, name);
+                    fsx::exists(&join_rel(&lib.root, &rel)) || (p.ok && !names.insert(rel.to_lowercase()))
+                };
+                if taken(&p.name) {
+                    // 名称相同但内容不同：往后编版本号；保留原名的加序号
+                    let first = p.name.clone();
+                    let start = p.version[1..].parse::<u32>().unwrap_or(1);
+                    let next = (start + 1..start + 999).find_map(|n| {
+                        let v = format!("v{n:02}");
+                        let name = if p.keep {
+                            with_ext(&format!("{}-{}", rules::split_ext(&first).0, n), &p.ext)
+                        } else {
+                            with_ext(&lib.rules.compose(&p.time, &p.subject, &p.content, &v), &p.ext)
+                        };
+                        (!taken(&name)).then_some((name, v))
+                    });
+                    match next {
+                        Some((name, v)) if p.ok => {
+                            (p.name, p.version) = (name, v);
+                            p.warn.push("和别的文件同名、内容不同，已顺延编号".into());
+                        }
+                        _ => {
+                            p.ok = false;
+                            p.warn.push("目标位置已有同名文件".into());
+                        }
+                    }
                 }
             }
             p
@@ -267,10 +310,12 @@ fn copy_checked(src: &Path, dst: &Path) -> Res<(String, fs::Metadata)> {
     }
 }
 
-pub fn apply(lib: &Lib, items: &[Item], list: &[Do]) -> Res<(i64, Vec<Done>)> {
+/// batch 为 0 时新开一批；分段执行时传入同一批号，撤销时算一批。
+pub fn apply(lib: &Lib, items: &[Item], list: &[Do], batch: i64) -> Res<(i64, Vec<Done>)> {
     let mut c = lib.connect()?;
     let by: HashMap<i64, &Item> = items.iter().map(|i| (i.id, i)).collect();
-    let batch: i64 = c.query_row("SELECT COALESCE(MAX(batch),0)+1 FROM ops", [], |r| r.get(0)).map_err(es)?;
+    let last: i64 = c.query_row("SELECT COALESCE(MAX(batch),0) FROM ops", [], |r| r.get(0)).map_err(es)?;
+    let batch = if batch > 0 && batch == last { batch } else { last + 1 };
     let done = list
         .iter()
         .map(|d| {

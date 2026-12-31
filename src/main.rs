@@ -3,6 +3,7 @@ mod demo;
 mod fsx;
 mod index;
 mod rules;
+mod suggest;
 #[cfg(test)]
 mod tests;
 mod web;

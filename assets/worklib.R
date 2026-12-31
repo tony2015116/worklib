@@ -3,7 +3,7 @@ wl_dir <- "@DIR@"
 
 # List indexed files. Every argument is optional; several values mean "any of".
 # text: words that must all appear in the name, folder, tags or note.
-wl_files <- function(text = NULL, area = NULL, topic = NULL, farm = NULL,
+wl_files <- function(text = NULL, area = NULL, topic = NULL, subject = NULL,
                      year = NULL, kind = NULL, ext = NULL, tag = NULL,
                      in_library = NULL) {
   f <- file.path(wl_dir, "@CSV@")
@@ -15,7 +15,7 @@ wl_files <- function(text = NULL, area = NULL, topic = NULL, farm = NULL,
   d$archived <- d$archived == "1"
   keep <- rep(TRUE, nrow(d))
   pick <- function(col, v) if (is.null(v)) TRUE else col %in% v
-  keep <- keep & pick(d$area, area) & pick(d$topic, topic) & pick(d$farm, farm) &
+  keep <- keep & pick(d$area, area) & pick(d$topic, topic) & pick(d$subject, subject) &
     pick(d$year, year) & pick(d$kind, kind) & pick(d$ext, if (!is.null(ext)) tolower(ext)) &
     pick(d$in_library, in_library)
   if (!is.null(tag)) {

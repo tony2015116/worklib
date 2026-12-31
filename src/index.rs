@@ -46,12 +46,13 @@ pub struct Item {
     pub topic: String,
     pub time: String,
     pub year: String,
-    pub farm: String,
+    pub subject: String,
     pub content: String,
     pub version: String,
     pub form_no: String,
     /// 业务、主题是推测的（文件还没放进总文件夹）
     pub guess: bool,
+    pub basis: String,
     pub people: String,
     pub breed: String,
     pub status: String,
@@ -207,6 +208,29 @@ impl Lib {
             .collect::<Result<_, _>>()
             .map_err(es)?;
 
+        // 代码项目、网页存档等成套文件夹，里面的文件不宜单独改名
+        let mut sets: HashSet<(String, String)> = HashSet::new();
+        for i in &items {
+            let (dir, name) = i.rel.rsplit_once('/').unwrap_or(("", &i.rel));
+            let low = name.to_lowercase();
+            if ["package.json", "cargo.toml", "requirements.txt", "setup.py", "pyproject.toml", "makefile", "cmakelists.txt", "pom.xml"].contains(&low.as_str())
+                || ["rproj", "sln", "gradle"].contains(&i.ext.as_str())
+            {
+                if !dir.is_empty() {
+                    sets.insert((i.root.clone(), dir.to_string()));
+                }
+            }
+            if ["html", "htm"].contains(&i.ext.as_str()) {
+                sets.insert((i.root.clone(), format!("{}_files", i.rel.trim_end_matches(&name[rules::split_ext(name).0.len()..]))));
+            }
+        }
+        for i in items.iter_mut().filter(|i| i.root != LIB || i.inbox) {
+            let hit = i.rel.match_indices('/').any(|(n, _)| sets.contains(&(i.root.clone(), i.rel[..n].to_string())));
+            if hit {
+                i.flags.push("成套文件夹".into());
+            }
+        }
+
         // 已归档的原文件和总文件夹里的副本内容相同是正常的，不算重复
         let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (n, i) in items.iter().enumerate() {
@@ -247,23 +271,26 @@ impl Lib {
         if lib && !i.inbox && !p.canonical && !exempt && segs[0] != r.archive_dir {
             i.flags.push("命名不合规".into());
         }
-        if p.farm_conflict {
-            i.flags.push("场别不一致".into());
+        if p.subject_conflict {
+            i.flags.push(format!("{}不一致", r.subject_label));
         }
-        if p.time.is_empty() && !(lib && exempt) {
+        if p.time.is_empty() && !(lib && (exempt || p.canonical)) {
             i.flags.push("没有时间".into());
+        }
+        if i.guess && p.basis != "rule" {
+            i.flags.push("没有对应规则".into());
         }
         if i.cloud {
             i.flags.push("未下载到本机".into());
         }
-        Item { area: p.area, topic: p.topic, time: p.time, farm: p.farm, content: p.content, version: p.version, form_no: p.form_no, ..i }
+        Item { basis: p.basis.into(), area: p.area, topic: p.topic, time: p.time, subject: p.subject, content: p.content, version: p.version, form_no: p.form_no, ..i }
     }
 
     /// 导出给 R 用的索引。敏感文件不导出。
     pub fn export(&self, items: &[Item]) -> Res<usize> {
         let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\"").replace(['\r', '\n'], " "));
         let mut out = String::from(
-            "\u{feff}id,in_library,archived,path,name,ext,kind,size,mtime,area,topic,time,year,farm,content,version,form_no,people,breed,status,tags,note,dup_group\r\n",
+            "\u{feff}id,in_library,archived,path,name,ext,kind,size,mtime,area,topic,time,year,subject,content,version,form_no,people,breed,status,tags,note,dup_group\r\n",
         );
         let mut n = 0;
         for i in items.iter().filter(|i| !i.sens) {
@@ -274,7 +301,7 @@ impl Lib {
             let row = [
                 i.id.to_string(), (i.root == LIB).then_some("1").unwrap_or("0").into(), if i.archived { "1" } else { "0" }.into(),
                 q(&i.path.replace('\\', "/")), q(&i.name), q(&i.ext), q(&i.kind), i.size.to_string(), when,
-                q(&i.area), q(&i.topic), q(&i.time), i.year.clone(), q(&i.farm), q(&i.content), q(&i.version),
+                q(&i.area), q(&i.topic), q(&i.time), i.year.clone(), q(&i.subject), q(&i.content), q(&i.version),
                 q(&i.form_no), q(&i.people), q(&i.breed), q(&i.status), q(&i.tags.join(";")), q(&i.note),
                 if i.dup > 0 { i.dup.to_string() } else { String::new() },
             ];
@@ -576,7 +603,7 @@ pub struct Query {
     pub limit: usize,
 }
 
-pub const DIMS: [&str; 11] = ["place", "area", "topic", "farm", "year", "kind", "status", "people", "breed", "tag", "flag"];
+pub const DIMS: [&str; 11] = ["place", "area", "topic", "subject", "year", "kind", "status", "people", "breed", "tag", "flag"];
 
 fn dim_values(i: &Item, d: &str) -> Vec<String> {
     let one = |s: &str| vec![s.to_string()];
@@ -588,7 +615,7 @@ fn dim_values(i: &Item, d: &str) -> Vec<String> {
         "place" => one(if i.root == LIB { "总文件夹" } else if i.archived { "原文件夹（已归档）" } else { "原文件夹（未归档）" }),
         "area" => one(&i.area),
         "topic" => one(&i.topic),
-        "farm" => one(&i.farm),
+        "subject" => one(&i.subject),
         "year" => one(&i.year),
         "kind" => one(&i.kind),
         "status" => one(&i.status),
@@ -609,13 +636,20 @@ pub struct Found2<'a> {
     pub hidden: usize,
 }
 
-pub fn search<'a>(items: &'a [Item], q: &Query) -> Found2<'a> {
+/// 全部结果的编号，用来一次选中所有结果。
+pub fn search_ids(items: &[Item], q: &Query) -> Vec<i64> {
+    let q = Query { q: q.q.clone(), filters: q.filters.clone(), sens: q.sens, sort: q.sort.clone(), desc: q.desc, offset: 0, limit: usize::MAX };
+    select(items, &q).0.iter().map(|i| i.id).collect()
+}
+
+type Facets = BTreeMap<&'static str, HashMap<String, usize>>;
+fn select<'a>(items: &'a [Item], q: &Query) -> (Vec<&'a Item>, Facets, usize) {
     let words: Vec<String> = q.q.to_lowercase().split_whitespace().map(String::from).collect();
-    let mut facets: BTreeMap<&'static str, HashMap<String, usize>> = DIMS.iter().map(|d| (*d, HashMap::new())).collect();
+    let mut facets: Facets = DIMS.iter().map(|d| (*d, HashMap::new())).collect();
     let (mut rows, mut hidden) = (vec![], 0);
     for i in items {
         if !words.is_empty() {
-            let hay = format!("{} {} {} {} {} {} {} {} {} {} {}", i.path, i.tags.join(" "), i.note, i.people, i.breed, i.status, i.farm, i.area, i.topic, i.time, i.form_no)
+            let hay = format!("{} {} {} {} {} {} {} {} {} {} {}", i.path, i.tags.join(" "), i.note, i.people, i.breed, i.status, i.subject, i.area, i.topic, i.time, i.form_no)
                 .to_lowercase();
             if !words.iter().all(|w| hay.contains(w)) {
                 continue;
@@ -655,6 +689,11 @@ pub fn search<'a>(items: &'a [Item], q: &Query) -> Found2<'a> {
     if q.desc {
         rows.reverse();
     }
+    (rows, facets, hidden)
+}
+
+pub fn search<'a>(items: &'a [Item], q: &Query) -> Found2<'a> {
+    let (rows, facets, hidden) = select(items, q);
     let (total, bytes) = (rows.len(), rows.iter().map(|i| i.size).sum());
     let limit = if q.limit == 0 { 100 } else { q.limit.min(1000) };
     let facets = facets

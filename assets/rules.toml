@@ -1,28 +1,33 @@
-# 工作文件管理系统的分类和命名规则。用记事本修改后，在网页里点“重新扫描”生效。
+# 工作文件管理系统的分类和命名规则。可以在网页的“分类规则”里改，也可以用记事本改这个文件，再点“重新扫描”。
 # 以 # 开头的行是说明。中文内容放在英文双引号里，多个值用英文逗号隔开。
 
 inbox = "00_收件箱"
 archive_dir = "90_归档"
 
 # 一级分类，会在总文件夹里建成文件夹
-areas = [
-  "10_生产记录", "20_检测化验", "40_项目与试验", "50_汇报与会议",
-  "60_考核与人事", "70_采购与合同", "80_参考资料",
-]
+areas = ["10_项目", "20_业务", "30_公共数据", "40_参考资料", "50_行政"]
+
+# 没有规则能对上的文件放到这里，按原来的文件夹名（没有就按文件类型）分主题。留空表示不自动归类
+fallback_area = "20_业务"
 
 # 项目单独处理：第二层是项目名，下面是这些子文件夹
-project_area = "40_项目与试验"
+project_area = "10_项目"
 project_subdirs = ["原始数据", "整理数据", "脚本", "结果", "文档"]
 # 这些子文件夹里的文件保留原名，不检查命名
 project_keep_name = ["原始数据", "整理数据", "脚本"]
 
-# 场别名单，例如 ["东山一场", "西河二场"]。名单以外的场按 farm_pattern 自动识别（两个汉字 + 数字 + 场）
-farms = []
-farm_pattern = '[\u4e00-\u9fff]{2}[一二三四五六七八九十]+场'
-farm_many = "多场"
-farm_none = "通用"
+# 自定义维度，例如 门店、客户、部门、地区。label 留空表示不用；使用后会写进文件名
+subject_label = ""
+subject_values = []
+# 除名单以外，还可以用正则表达式自动识别，留空表示不用
+subject_pattern = ""
+subject_many = "全部"
+subject_none = "通用"
 
-# 表单编号的样子，例如 FM-QA-001[1]
+# 找不到时间的文件，名称里可以省略时间
+time_optional = true
+
+# 编号的样子，例如 FM-QA-001[1]，识别后单独记录，不写进新名称
 form_pattern = '[A-Z]{2,4}(?:[.-][A-Z]{2,4})+[.-]\d{3}(?:\[\d+\])?'
 
 # 扫描时忽略的文件夹名和文件名开头
@@ -34,66 +39,50 @@ name_only_keywords = ["合同", "发票", "账号", "帐号", "密码", "绩效"
 
 # 主题规则：从上往下，先看文件名，再看所在文件夹（越靠近文件越优先）
 [[topics]]
-area = "70_采购与合同"
+area = "50_行政"
 topic = "合同"
-keywords = ["合同", "协议"]
+keywords = ["合同", "协议", "contract"]
 [[topics]]
-area = "70_采购与合同"
-topic = "发票"
-keywords = ["发票"]
+area = "50_行政"
+topic = "发票报销"
+keywords = ["发票", "报销", "invoice"]
 [[topics]]
-area = "70_采购与合同"
+area = "50_行政"
 topic = "采购"
-keywords = ["采购"]
+keywords = ["采购", "询价", "报价"]
 [[topics]]
-area = "60_考核与人事"
+area = "50_行政"
+topic = "预算"
+keywords = ["预算", "决算", "budget"]
+[[topics]]
+area = "50_行政"
 topic = "绩效考核"
 keywords = ["绩效", "考核", "KPI"]
 [[topics]]
-area = "60_考核与人事"
-topic = "培训"
-keywords = ["培训", "考试"]
+area = "50_行政"
+topic = "人事"
+keywords = ["招聘", "简历", "考勤", "花名册", "薪资"]
 [[topics]]
-area = "20_检测化验"
-topic = "土壤检测"
-keywords = ["土壤"]
+area = "50_行政"
+topic = "通知制度"
+keywords = ["通知", "制度", "规定"]
 [[topics]]
-area = "20_检测化验"
-topic = "水质检测"
-keywords = ["水质"]
+area = "50_行政"
+topic = "会议"
+keywords = ["会议", "例会", "纪要", "meeting"]
 [[topics]]
-area = "40_项目与试验"
-topic = "品种对比"
-keywords = ["品种对比"]
-[[topics]]
-area = "40_项目与试验"
-topic = "施肥试验"
-keywords = ["施肥试验"]
-[[topics]]
-area = "50_汇报与会议"
-topic = "会议纪要"
-keywords = ["会议", "例会", "纪要"]
-[[topics]]
-area = "50_汇报与会议"
+area = "20_业务"
 topic = "工作汇报"
-keywords = ["汇报", "总结", "周报", "月报"]
+keywords = ["汇报", "工作总结", "年度总结", "述职", "周报", "月报", "工作计划"]
 [[topics]]
-area = "10_生产记录"
-topic = "灌溉记录"
-keywords = ["灌溉"]
+area = "40_参考资料"
+topic = "培训讲座"
+keywords = ["培训", "讲座", "课件", "教程"]
 [[topics]]
-area = "10_生产记录"
-topic = "病虫害"
-keywords = ["病虫害"]
-[[topics]]
-area = "10_生产记录"
-topic = "产量记录"
-keywords = ["产量"]
-[[topics]]
-area = "80_参考资料"
+area = "40_参考资料"
 topic = "文献"
 keywords = ["文献", "论文"]
 [[topics]]
-area = "80_参考资料"
-topic = "制度模板"
-keywords = ["制度", "模板", "标准"]
+area = "40_参考资料"
+topic = "标准模板"
+keywords = ["模板", "国家标准", "行业标准", "说明书", "手册", "template"]
