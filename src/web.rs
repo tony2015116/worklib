@@ -1,0 +1,380 @@
+//! 本机网页服务。只监听 127.0.0.1，所有接口都要带网页里的一次性口令。
+use crate::fsx::{self, long, plain};
+use crate::index::{self, Item, LIB, Lib, Progress, Query, Res, es};
+use crate::{archive, demo};
+use rusqlite::params;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use tiny_http::{Header, Method, Request, Response, Server};
+
+const PAGE: &str = include_str!("../assets/index.html");
+
+pub struct App {
+    pub lib: RwLock<Option<Arc<Lib>>>,
+    pub items: RwLock<Arc<Vec<Item>>>,
+    pub prog: Mutex<Progress>,
+    /// 扫描、归档、撤销一次只做一件
+    pub busy: AtomicBool,
+    pub token: String,
+    pub port: u16,
+    /// 记住总文件夹位置的文件；试用示例时为空
+    pub remember: Mutex<Option<PathBuf>>,
+}
+
+struct Busy<'a>(&'a AtomicBool);
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl App {
+    fn lib(&self) -> Res<Arc<Lib>> {
+        self.lib.read().unwrap().clone().ok_or("还没有设置总文件夹".into())
+    }
+    fn lock(&self) -> Res<Busy<'_>> {
+        if self.busy.swap(true, Ordering::SeqCst) { Err("正在扫描或归档，请稍等".into()) } else { Ok(Busy(&self.busy)) }
+    }
+    /// 重新载入条目并更新 CSV。返回值是给用户看的提醒。
+    pub fn refresh(&self, export: bool) -> Res<Option<String>> {
+        let lib = self.lib()?;
+        let items = Arc::new(lib.load_items()?);
+        *self.items.write().unwrap() = items.clone();
+        Ok(if export { lib.export(&items).err() } else { None })
+    }
+    pub fn set_lib(&self, lib: Lib) -> Res<()> {
+        *self.lib.write().unwrap() = Some(Arc::new(lib));
+        self.refresh(false).map(|_| ())
+    }
+}
+
+pub fn start_scan(app: &Arc<App>) -> Res<()> {
+    let old = app.lib()?;
+    if app.busy.swap(true, Ordering::SeqCst) {
+        return Err("正在扫描或归档，请稍等".into());
+    }
+    *app.prog.lock().unwrap() = Progress { running: true, stage: "准备扫描".into(), ..Default::default() };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _b = Busy(&app.busy);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Res<String> {
+            // 重新读规则文件，用户可能刚改过
+            let lib = Lib::open(&old.root, false)?;
+            app.set_lib(lib)?;
+            let msg = index::scan(&*app.lib()?, &app.prog)?;
+            Ok(match app.refresh(true)? {
+                Some(w) => format!("{msg}。{w}"),
+                None => msg,
+            })
+        }))
+        .unwrap_or_else(|_| Err("扫描意外中断，索引没有改动".into()));
+        let mut p = app.prog.lock().unwrap_or_else(|e| e.into_inner());
+        p.running = false;
+        p.done = r.unwrap_or_else(|e| format!("扫描失败：{e}"));
+    });
+    Ok(())
+}
+
+pub fn run(app: Arc<App>, server: Server) {
+    let server = Arc::new(server);
+    let hs: Vec<_> = (0..4)
+        .map(|_| {
+            let (s, a) = (server.clone(), app.clone());
+            std::thread::spawn(move || {
+                while let Ok(rq) = s.recv() {
+                    handle(&a, rq);
+                }
+            })
+        })
+        .collect();
+    for h in hs {
+        let _ = h.join();
+    }
+}
+
+fn header(rq: &Request, name: &str) -> String {
+    rq.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.to_string()).unwrap_or_default()
+}
+fn hd(k: &str, v: &str) -> Header {
+    Header::from_bytes(k, v).unwrap()
+}
+
+fn handle(app: &Arc<App>, mut rq: Request) {
+    let host = header(&rq, "Host");
+    let local = [format!("127.0.0.1:{}", app.port), format!("localhost:{}", app.port)].contains(&host);
+    let url = rq.url().split('?').next().unwrap_or("").to_string();
+    if !local {
+        let _ = rq.respond(Response::from_string("forbidden").with_status_code(403));
+        return;
+    }
+    if rq.method() == &Method::Get && url == "/" {
+        let r = Response::from_string(PAGE.replace("@TOKEN@", &app.token))
+            .with_header(hd("Content-Type", "text/html; charset=utf-8"))
+            .with_header(hd("Cache-Control", "no-store"))
+            .with_header(hd("X-Frame-Options", "DENY"))
+            .with_header(hd("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'"));
+        let _ = rq.respond(r);
+        return;
+    }
+    if rq.method() == &Method::Get && url == "/ping" {
+        let _ = rq.respond(Response::from_string("worklib"));
+        return;
+    }
+    if rq.method() != &Method::Post || header(&rq, "X-Token") != app.token {
+        let _ = rq.respond(Response::from_string("forbidden").with_status_code(403));
+        return;
+    }
+    let mut body = String::new();
+    let read = rq.as_reader().take(8 << 20).read_to_string(&mut body);
+    let out = match read.map_err(es).and_then(|_| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api(app, &url, if body.is_empty() { "{}" } else { &body })))
+            .unwrap_or_else(|_| Err("程序内部出错".into()))
+    }) {
+        Ok(v) => v,
+        Err(e) => json!({ "error": e }),
+    };
+    let _ = rq.respond(Response::from_string(out.to_string()).with_header(hd("Content-Type", "application/json; charset=utf-8")));
+}
+
+fn de<T: for<'a> Deserialize<'a>>(b: &str) -> Res<T> {
+    serde_json::from_str(b).map_err(|e| format!("请求有误：{e}"))
+}
+
+/// 去掉“复制为路径”带的引号和结尾的斜杠。
+fn tidy(p: &str) -> String {
+    let t = p.trim().trim_matches('"').trim();
+    let c = t.trim_end_matches(['\\', '/']);
+    if c.ends_with(':') { format!("{c}\\") } else if c.is_empty() { t.into() } else { c.into() }
+}
+
+fn api(app: &Arc<App>, url: &str, b: &str) -> Res<Value> {
+    match url {
+        "/api/state" => state(app),
+        "/api/setup" => {
+            #[derive(Deserialize)]
+            struct S {
+                library: String,
+                sources: Vec<String>,
+                skip: Vec<String>,
+            }
+            let s: S = de(b)?;
+            {
+                let _g = app.lock()?;
+                let root = tidy(&s.library);
+                let list = |v: &[String]| {
+                    let mut o: Vec<String> = vec![];
+                    for x in v.iter().map(|x| tidy(x)).filter(|x| !x.is_empty()) {
+                        if !o.iter().any(|y| fsx::key(y) == fsx::key(&x)) {
+                            o.push(x);
+                        }
+                    }
+                    o
+                };
+                let (sources, skip) = (list(&s.sources), list(&s.skip));
+                for (n, x) in sources.iter().enumerate() {
+                    if !Path::new(x).is_absolute() || !long(Path::new(x)).is_dir() {
+                        return Err(format!("找不到这个文件夹：{x}"));
+                    }
+                    if fsx::is_within(&root, x) || fsx::is_within(x, &root) {
+                        return Err(format!("总文件夹要和现有文件夹分开，不能互相包含：{x}"));
+                    }
+                    if sources.iter().enumerate().any(|(m, y)| m != n && fsx::is_within(x, y)) {
+                        return Err(format!("这个文件夹已经包含在另一个里面：{x}"));
+                    }
+                }
+                let mut lib = Lib::open(&root, true)?;
+                lib.set = index::Settings { sources, skip };
+                lib.save_settings()?;
+                app.set_lib(lib)?;
+                if let Some(p) = &*app.remember.lock().unwrap() {
+                    if let Some(d) = p.parent() {
+                        std::fs::create_dir_all(d).map_err(es)?;
+                    }
+                    fsx::write_atomic(p, json!({ "library": root }).to_string().as_bytes()).map_err(es)?;
+                }
+            }
+            start_scan(app)?;
+            Ok(json!({}))
+        }
+        "/api/demo" => {
+            {
+                let _g = app.lock()?;
+                let lib = demo::create()?;
+                *app.remember.lock().unwrap() = None;
+                app.set_lib(lib)?;
+            }
+            start_scan(app)?;
+            Ok(json!({}))
+        }
+        "/api/scan" => start_scan(app).map(|_| json!({})),
+        "/api/progress" => Ok(json!(*app.prog.lock().unwrap())),
+        "/api/search" => {
+            let q: Query = de(b)?;
+            let items = app.items.read().unwrap().clone();
+            Ok(json!(index::search(&items, &q)))
+        }
+        "/api/meta" => meta(app, b),
+        "/api/plan" => {
+            #[derive(Deserialize)]
+            struct P {
+                ids: Vec<i64>,
+            }
+            let p: P = de(b)?;
+            Ok(json!(archive::plan(&*app.lib()?, &app.items.read().unwrap().clone(), &p.ids)))
+        }
+        "/api/apply" => {
+            #[derive(Deserialize)]
+            struct P {
+                list: Vec<archive::Do>,
+            }
+            let p: P = de(b)?;
+            let _g = app.lock()?;
+            let items = app.items.read().unwrap().clone();
+            let (batch, done) = archive::apply(&*app.lib()?, &items, &p.list)?;
+            let warn = app.refresh(true)?;
+            Ok(json!({ "batch": batch, "done": done, "warn": warn }))
+        }
+        "/api/batches" => Ok(json!(archive::batches(&app.lib()?.connect()?)?)),
+        "/api/undo" => {
+            #[derive(Deserialize)]
+            struct P {
+                batch: i64,
+            }
+            let p: P = de(b)?;
+            let _g = app.lock()?;
+            let done = archive::undo(&*app.lib()?, p.batch)?;
+            let warn = app.refresh(true)?;
+            Ok(json!({ "done": done, "warn": warn }))
+        }
+        "/api/project" => {
+            #[derive(Deserialize)]
+            struct P {
+                name: String,
+            }
+            let p: P = de(b)?;
+            Ok(json!({ "path": archive::new_project(&*app.lib()?, &p.name)? }))
+        }
+        "/api/export" => {
+            let lib = app.lib()?;
+            let n = lib.export(&app.items.read().unwrap().clone())?;
+            Ok(json!({ "count": n, "dir": plain(&lib.index_dir()) }))
+        }
+        "/api/open" => {
+            #[derive(Deserialize)]
+            struct P {
+                #[serde(default)]
+                id: i64,
+                #[serde(default)]
+                reveal: bool,
+                /// 打开程序自己的位置：index 索引文件夹，rules 规则文件
+                #[serde(default)]
+                what: String,
+            }
+            let p: P = de(b)?;
+            let lib = app.lib()?;
+            match p.what.as_str() {
+                "index" => open(&lib.index_dir(), false),
+                "rules" => open(&lib.rules_path(), false),
+                _ => {
+                    let items = app.items.read().unwrap().clone();
+                    let i = items.iter().find(|i| i.id == p.id).ok_or("找不到这个文件")?;
+                    let path = fsx::join_rel(lib.root_path(&i.root), &i.rel);
+                    if !fsx::exists(&path) {
+                        return Err("文件已经不在这里，请重新扫描".into());
+                    }
+                    // 会直接运行的文件只定位，不打开
+                    let run = ["exe", "com", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "msi", "scr", "lnk", "url", "reg", "hta", "pif", "jar"];
+                    open(&path, p.reveal || run.contains(&i.ext.as_str()))
+                }
+            }?;
+            Ok(json!({}))
+        }
+        _ => Err("没有这个功能".into()),
+    }
+}
+
+fn state(app: &App) -> Res<Value> {
+    let Some(lib) = app.lib.read().unwrap().clone() else {
+        return Ok(json!({ "setup": true }));
+    };
+    let items = app.items.read().unwrap().clone();
+    let flag = |f: &str| items.iter().filter(|i| !i.sens && i.flags.iter().any(|x| x == f)).count();
+    let mut groups = std::collections::HashMap::<i64, i64>::new();
+    let mut waste = 0;
+    for i in items.iter().filter(|i| i.dup > 0) {
+        if groups.insert(i.dup, i.size).is_some() {
+            waste += i.size;
+        }
+    }
+    let r = &lib.rules.f;
+    Ok(json!({
+        "setup": false, "root": lib.root, "sources": lib.set.sources, "skip": lib.set.skip,
+        "demo": app.remember.lock().unwrap().is_none() && demo::is_demo(&lib.root),
+        "last_scan": index::last_scan(&lib.connect()?),
+        "areas": r.areas, "topics": r.topics.iter().map(|t| [&t.area, &t.topic]).collect::<Vec<_>>(),
+        "keywords": r.name_only_keywords,
+        "total": items.len(), "sens": items.iter().filter(|i| i.sens).count(),
+        "in_lib": items.iter().filter(|i| i.root == LIB).count(),
+        "inbox": items.iter().filter(|i| i.inbox).count(),
+        "dup_groups": groups.len(), "dup_waste": waste,
+        "bad": flag("命名不合规"), "conflict": flag("场别不一致"), "undated": flag("没有时间"),
+    }))
+}
+
+fn meta(app: &App, b: &str) -> Res<Value> {
+    #[derive(Deserialize)]
+    struct M {
+        ids: Vec<i64>,
+        people: Option<String>,
+        breed: Option<String>,
+        status: Option<String>,
+        note: Option<String>,
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+        sens: Option<bool>,
+    }
+    let m: M = de(b)?;
+    let _g = app.lock()?;
+    let mut c = app.lib()?.connect()?;
+    let tx = c.transaction().map_err(es)?;
+    let tag = |t: &String| t.replace([';', '；'], " ").trim().to_string();
+    for id in &m.ids {
+        for (col, v) in [("people", &m.people), ("breed", &m.breed), ("status", &m.status), ("note", &m.note)] {
+            if let Some(v) = v {
+                tx.execute(&format!("UPDATE files SET {col}=?2 WHERE id=?1"), params![id, v.trim()]).map_err(es)?;
+            }
+        }
+        for t in m.add.iter().map(tag).filter(|t| !t.is_empty()) {
+            tx.execute("INSERT OR IGNORE INTO tags SELECT id, ?2 FROM files WHERE id=?1", params![id, t]).map_err(es)?;
+        }
+        for t in m.remove.iter().map(tag) {
+            tx.execute("DELETE FROM tags WHERE file_id=?1 AND tag=?2", params![id, t]).map_err(es)?;
+        }
+        if let Some(s) = m.sens {
+            tx.execute("UPDATE files SET sens=?2, sens_manual=?2, qhash=CASE ?2 WHEN 1 THEN NULL ELSE qhash END, hash=CASE ?2 WHEN 1 THEN NULL ELSE hash END WHERE id=?1", params![id, s]).map_err(es)?;
+        }
+    }
+    tx.commit().map_err(es)?;
+    drop(c);
+    Ok(json!({ "warn": app.refresh(true)? }))
+}
+
+#[cfg(windows)]
+fn open(p: &Path, reveal: bool) -> Res<()> {
+    use std::os::windows::process::CommandExt;
+    let s = p.to_string_lossy().replace('/', "\\"); // Windows 路径里不会有双引号
+    let mut c = std::process::Command::new("explorer.exe");
+    if reveal { c.raw_arg(format!("/select,\"{s}\"")) } else { c.raw_arg(format!("\"{s}\"")) };
+    c.spawn().map(|_| ()).map_err(|e| format!("打不开：{e}"))
+}
+#[cfg(not(windows))]
+fn open(p: &Path, reveal: bool) -> Res<()> {
+    let p = if reveal { p.parent().unwrap_or(p) } else { p };
+    std::process::Command::new("xdg-open").arg(p).spawn().map(|_| ()).map_err(|e| format!("打不开：{e}"))
+}

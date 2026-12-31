@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作文件管理</title>
+<style>
+:root{--bg:#f6f7f5;--panel:#fff;--ink:#1d2420;--dim:#5f6b64;--line:#dfe4e0;--acc:#1f6b4a;--acc-bg:#e5f1ea;--warn:#8a5200;--warn-bg:#fdf1dc;--bad:#a32b22;--hover:#f0f4f1}
+@media(prefers-color-scheme:dark){:root{--bg:#151917;--panel:#1e2421;--ink:#e6ebe8;--dim:#9aa69f;--line:#343c38;--acc:#6cc79a;--acc-bg:#20382c;--warn:#eebb6a;--warn-bg:#3a2e18;--bad:#f0918a;--hover:#262e2a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 "Microsoft YaHei UI","Microsoft YaHei","PingFang SC","WenQuanYi Zen Hei",sans-serif}
+button,input,textarea,select{font:inherit;color:inherit}
+button{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 12px;cursor:pointer;white-space:nowrap}
+button:hover:not(:disabled){background:var(--hover)}
+button:disabled{opacity:.5;cursor:default}
+button.main{background:var(--acc);border-color:var(--acc);color:var(--panel)}
+button.main:hover:not(:disabled){background:var(--acc);filter:brightness(1.1)}
+button.link{border:0;background:none;padding:2px 4px;color:var(--acc)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+input[type=text],input[type=search],textarea{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 10px;width:100%}
+[hidden]{display:none!important}
+header{display:flex;gap:10px;align-items:center;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:3}
+header h1{font-size:16px;margin:0;white-space:nowrap}
+header input{flex:1;min-width:160px}
+.bar{padding:6px 16px;background:var(--acc-bg);border-bottom:1px solid var(--line)}
+.bar.warn{background:var(--warn-bg);color:var(--warn)}
+main{display:grid;grid-template-columns:230px minmax(0,1fr);align-items:start}
+aside{padding:12px 8px 40px 16px;position:sticky;top:53px;max-height:calc(100vh - 53px);overflow:auto}
+aside details{border-bottom:1px solid var(--line);padding:6px 0}
+aside summary{cursor:pointer;font-weight:600}
+aside label{display:flex;gap:6px;padding:2px 4px;border-radius:4px;cursor:pointer;align-items:baseline}
+aside label:hover{background:var(--hover)}
+aside label span:nth-of-type(1){flex:1;overflow-wrap:anywhere}
+.n{color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
+section.list{padding:12px 16px 90px;min-width:0}
+.todo{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.tools{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+.tools .sp{flex:1}
+.wrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+th{font-weight:600;color:var(--dim);white-space:nowrap;font-size:13px}
+th button{border:0;background:none;padding:0;font-weight:600;color:inherit}
+td.nw{white-space:nowrap}
+tbody tr:hover{background:var(--hover)}
+tr.sel{background:var(--acc-bg)!important}
+.name{overflow-wrap:anywhere;font-weight:500}
+.path{color:var(--dim);font-size:12px;overflow-wrap:anywhere}
+.chip{display:inline-block;font-size:12px;border-radius:4px;padding:0 6px;margin:2px 4px 0 0;background:var(--acc-bg);color:var(--acc)}
+.chip.w{background:var(--warn-bg);color:var(--warn)}
+.act{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid var(--line);padding:10px 16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;z-index:4}
+dialog{border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);padding:18px 20px;width:min(1100px,94vw);max-height:90vh}
+dialog.s{width:min(560px,94vw)}
+dialog::backdrop{background:#0007}
+dialog h2{margin:0 0 8px;font-size:17px}
+dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;position:sticky;bottom:-18px;background:var(--panel);padding:10px 0}
+.f{display:block;margin:10px 0}
+.f>span{display:block;font-weight:600;margin-bottom:3px}
+.help{color:var(--dim);font-size:13px}
+.err{color:var(--bad)}
+.setup{max-width:640px;margin:40px auto;padding:24px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.empty{padding:40px;text-align:center;color:var(--dim)}
+@media(max-width:800px){main{grid-template-columns:1fr}aside{position:static;max-height:none;padding-right:16px}header{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<header id="head" hidden>
+ <h1>工作文件管理</h1>
+ <input type="search" id="q" placeholder="搜索文件名、文件夹、标签、备注；多个词用空格隔开" aria-label="搜索">
+ <button id="b-scan">重新扫描</button><button id="b-proj">新建项目</button><button id="b-hist">操作记录</button><button id="b-set">设置</button>
+</header>
+<div id="msg" class="bar" role="status" hidden></div>
+<main id="app" hidden>
+ <aside id="facets" aria-label="筛选"></aside>
+ <section class="list">
+  <div class="todo" id="todo"></div>
+  <div class="tools"><span id="count"></span><button class="link" id="b-clear" hidden>清除筛选</button><span class="sp"></span>
+   <label><input type="checkbox" id="sens"> 显示只登记名称的文件</label></div>
+  <div class="wrap"><table><thead><tr><th><input type="checkbox" id="all" aria-label="全选本页"></th>
+   <th><button data-sort="name">文件</button></th><th>业务 / 主题</th><th>场别</th><th><button data-sort="time">时间</button></th><th><button data-sort="size">大小</button></th><th></th></tr></thead><tbody id="rows"></tbody></table>
+   <div class="empty" id="none" hidden>没有符合条件的文件。</div></div>
+  <div class="tools" style="margin-top:10px"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>
+ </section>
+</main>
+<div class="act" id="act" hidden><strong id="picked"></strong><button class="main" id="b-plan">归档…</button><button id="b-meta">标签和备注…</button><button id="b-r">复制 R 读取代码</button><button id="b-un">取消选择</button></div>
+
+<div class="setup" id="setup" hidden>
+ <h2>先设置文件夹</h2>
+ <p>现有文件夹只会被读取，不会改动。整理好的文件复制到总文件夹里。</p>
+ <form id="f-set">
+  <label class="f"><span>总文件夹</span><input type="text" id="s-lib" placeholder="D:\工作资料" required><small class="help">没有就会新建，并建好一级分类文件夹。</small></label>
+  <label class="f"><span>现有文件夹，每行一个</span><textarea id="s-src" rows="3" placeholder="D:\旧文件夹"></textarea><small class="help">在资源管理器里右键文件夹，选“复制文件地址”，粘贴到这里。</small></label>
+  <label class="f"><span>完全跳过的文件夹，每行一个</span><textarea id="s-skip" rows="2"></textarea><small class="help">可以写完整路径，也可以只写文件夹名。跳过的内容连名称也不会登记。</small></label>
+  <p class="help" id="s-kw">名称里含有合同、发票、账号、密码、绩效、考核、KPI 的文件，只登记名称，不读内容。</p>
+  <p class="err" id="s-err"></p>
+  <p style="display:flex;gap:8px;flex-wrap:wrap"><button class="main" type="submit">保存并扫描</button><button type="button" id="s-cancel" hidden>取消</button><button type="button" id="s-rules" hidden>打开规则文件</button><button type="button" id="s-idx" hidden>打开索引文件夹</button><button type="button" id="s-demo">先用虚构数据试用</button></p>
+ </form>
+</div>
+
+<dialog id="d-plan"><h2>归档预览</h2><p class="help" id="p-help"></p>
+ <div class="wrap"><table><thead><tr><th></th><th style="width:32%">原文件</th><th style="min-width:270px">新位置</th><th style="min-width:330px">新名称</th></tr></thead><tbody id="p-rows"></tbody></table></div>
+ <datalist id="dirs"></datalist>
+ <div class="foot"><span id="p-n" style="margin-right:auto;align-self:center"></span><button data-close>取消</button><button class="main" id="p-go">确认归档</button></div></dialog>
+<dialog id="d-meta" class="s"><h2>标签和备注</h2><p class="help" id="m-help"></p>
+ <label class="f"><span>添加标签</span><input type="text" id="m-add" placeholder="多个标签用逗号隔开"></label>
+ <div class="f" id="m-tags"></div>
+ <label class="f"><span>状态</span><input type="text" id="m-status" list="l-status"></label><datalist id="l-status"><option>草稿</option><option>待核对</option><option>已定稿</option><option>已作废</option></datalist>
+ <label class="f"><span>相关人员</span><input type="text" id="m-people" placeholder="多人用顿号隔开"></label>
+ <label class="f"><span>品种品系</span><input type="text" id="m-breed"></label>
+ <label class="f"><span>备注</span><textarea id="m-note" rows="2"></textarea></label>
+ <label class="f"><span>内容</span><select id="m-sens"><option value="">不改</option><option value="1">只登记名称，不读内容</option><option value="0">可以读内容</option></select></label>
+ <div class="foot"><button data-close>取消</button><button class="main" id="m-go">保存</button></div></dialog>
+<dialog id="d-hist"><h2>操作记录</h2><p class="help">撤销前会核对文件，归档后改过的文件不会动。</p><div id="h-body"></div><div class="foot"><button data-close>关闭</button></div></dialog>
+<dialog id="d-proj" class="s"><h2>新建项目</h2><p class="help">在“项目与试验”下建好数据、脚本、结果等文件夹和 .Rproj 文件。</p><form id="f-proj"><label class="f"><span>项目名称</span><input type="text" id="n-name" required placeholder="2026_某某试验"></label><p class="err" id="n-err"></p><div class="foot"><button type="button" data-close>取消</button><button class="main" type="submit">新建</button></div></form></dialog>
+<dialog id="d-res"><h2 id="r-title"></h2><div id="r-body"></div><div class="foot"><button class="main" data-close>知道了</button></div></dialog>
+
+<script>
+"use strict";
+const T="@TOKEN@",$=id=>document.getElementById(id);
+const NAMES={place:"所在位置",flag:"待处理",area:"业务",topic:"主题",farm:"场别",year:"年份",kind:"类型",status:"状态",people:"人员",breed:"品种",tag:"标签"};
+const ORDER=["place","flag","area","topic","farm","year","kind","tag","status","people","breed"];
+let st={},f={},page=0,sort="time",desc=true,rows=[],sel=new Map(),seq=0,planRows=[];
+const openD={place:1,flag:1,area:1,farm:1,year:1,kind:1};
+async function api(u,b){
+ let r;try{r=await fetch("/api/"+u,{method:"POST",headers:{"X-Token":T},body:JSON.stringify(b||{})})}catch{throw Error("程序已经关闭，请重新双击打开。")}
+ if(r.status==403)throw Error("程序重新启动过，请刷新网页。");
+ const j=await r.json();if(j&&j.error)throw Error(j.error);return j}
+function el(t,p,...k){const e=document.createElement(t);for(const[a,v]of Object.entries(p||{})){if(a.startsWith("on"))e.addEventListener(a.slice(2),v);else if(a in e&&a!="list")e[a]=v;else e.setAttribute(a,v)}e.append(...k.filter(x=>x!=null));return e}
+function say(t,w){$("msg").hidden=!t;$("msg").textContent=t||"";$("msg").className="bar"+(w?" warn":"")}
+const guard=fn=>async(...a)=>{try{await fn(...a)}catch(e){say(e.message,1)}};
+const size=n=>n<1024?n+" B":n<1048576?(n/1024).toFixed(0)+" KB":n<1073741824?(n/1048576).toFixed(1)+" MB":(n/1073741824).toFixed(1)+" GB";
+const lines=v=>v.split("\n").map(x=>x.trim()).filter(Boolean);
+
+async function load(){
+ st=await api("state");$("setup").hidden=!st.setup;$("head").hidden=$("app").hidden=st.setup;
+ if(st.setup){const p=await api("progress");if(p.done)say(p.done,1);return}
+ $("dirs").replaceChildren(...[...new Set([...st.areas,...st.topics.map(t=>t.join("/"))])].map(v=>el("option",{value:v})));
+ const c=(n,t,fl)=>n?el("button",{onclick:guard(()=>{f={flag:[fl]};page=0;$("q").value="";sort=fl=="内容重复"?"dup":"time";return find()})},t):null;
+ $("todo").replaceChildren(...[
+  c(st.inbox,`收件箱 ${st.inbox} 个待归档`,"在收件箱"),c(st.dup_groups,`${st.dup_groups} 组重复，多占 ${size(st.dup_waste)}`,"内容重复"),
+  c(st.bad,`${st.bad} 个命名不合规`,"命名不合规"),c(st.conflict,`${st.conflict} 个场别不一致`,"场别不一致"),c(st.undated,`${st.undated} 个没有时间`,"没有时间")].filter(Boolean));
+ await find()}
+async function find(){
+ const my=++seq,r=await api("search",{q:$("q").value,filters:f,sens:$("sens").checked,sort,desc:sort=="dup"?true:desc,offset:page*100,limit:100});
+ if(my!=seq)return;rows=r.rows;
+ $("count").textContent=`${r.total} 个文件，共 ${size(r.bytes)}`+(r.hidden?`；另有 ${r.hidden} 个只登记名称的未显示`:"");
+ $("b-clear").hidden=!Object.values(f).some(v=>v.length)&&!$("q").value;
+ $("none").hidden=rows.length>0;$("page").textContent=`第 ${page+1} 页，共 ${Math.max(1,Math.ceil(r.total/100))} 页`;
+ $("prev").disabled=!page;$("next").disabled=(page+1)*100>=r.total;
+ $("rows").replaceChildren(...rows.map(row));facets(r.facets);picked()}
+function row(i){
+ const cb=el("input",{type:"checkbox",checked:sel.has(i.id),"aria-label":"选择 "+i.name,onchange:e=>{e.target.checked?sel.set(i.id,i):sel.delete(i.id);picked()}});
+ const open=rv=>guard(()=>api("open",{id:i.id,reveal:rv}));
+ return el("tr",{className:sel.has(i.id)?"sel":"","data-id":i.id},el("td",{},cb),
+  el("td",{},el("div",{className:"name"},i.name),el("div",{className:"path"},i.path.slice(0,-i.name.length)),
+   el("div",{},...i.flags.map(x=>el("span",{className:"chip w"},x)),i.sens?el("span",{className:"chip w"},"只登记名称"):null,i.archived?el("span",{className:"chip"},"已归档"):null,i.status?el("span",{className:"chip"},i.status):null,...i.tags.map(x=>el("span",{className:"chip"},x))),
+   i.note?el("div",{className:"help"},i.note):null),
+  el("td",{},i.area.replace(/^\d+_/,"")||"未识别",i.topic?" / "+i.topic:"",i.guess&&i.area?el("div",{className:"n"},"推测"):null),
+  el("td",{className:"nw"},i.farm),el("td",{className:"nw"},i.time),el("td",{className:"nw n"},size(i.size)),
+  el("td",{className:"nw"},el("button",{className:"link",onclick:open(false)},"打开"),el("button",{className:"link",onclick:open(true)},"位置")))}
+function facets(d){
+ $("facets").replaceChildren(...ORDER.filter(k=>d[k].some(v=>v[0])||f[k]?.length).map(k=>{
+  const on=f[k]||[];const have=new Set(d[k].map(v=>v[0]));const v=[...d[k],...on.filter(x=>!have.has(x)).map(x=>[x,0])];
+  const more=openD[k+"+"]||v.length<=10;const show=more?v:v.filter((x,n)=>n<8||on.includes(x[0]));
+  return el("details",{open:!!openD[k]||on.length>0,ontoggle:e=>openD[k]=e.target.open},el("summary",{},NAMES[k]),
+   ...show.map(([x,n])=>el("label",{},el("input",{type:"checkbox",checked:on.includes(x),onchange:guard(e=>{f[k]=e.target.checked?[...on,x]:on.filter(y=>y!=x);page=0;return find()})}),el("span",{},x.replace(/^\d\d_/,"")||"（空）"),el("span",{className:"n"},n))),
+   more?null:el("button",{className:"link",onclick:()=>{openD[k+"+"]=1;facets(d)}},`显示全部 ${v.length} 项`))}))}
+function picked(){$("act").hidden=!sel.size;$("picked").textContent=`已选 ${sel.size} 个`;$("all").checked=rows.length>0&&rows.every(i=>sel.has(i.id));
+ for(const r of $("rows").children){const h=sel.has(+r.dataset.id);r.className=h?"sel":"";r.querySelector("input").checked=h}}
+
+let timer;$("q").oninput=()=>{clearTimeout(timer);timer=setTimeout(guard(()=>{page=0;return find()}),180)};
+$("sens").onchange=guard(()=>{page=0;return find()});
+$("b-clear").onclick=guard(()=>{f={};$("q").value="";page=0;return find()});
+$("prev").onclick=guard(()=>{page--;scrollTo(0,0);return find()});$("next").onclick=guard(()=>{page++;scrollTo(0,0);return find()});
+$("all").onchange=e=>{rows.forEach(i=>e.target.checked?sel.set(i.id,i):sel.delete(i.id));picked()};
+$("b-un").onclick=()=>{sel.clear();picked()};
+document.querySelectorAll("[data-sort]").forEach(b=>b.onclick=guard(()=>{desc=sort==b.dataset.sort?!desc:b.dataset.sort!="name";sort=b.dataset.sort;page=0;return find()}));
+document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
+
+$("b-plan").onclick=guard(async()=>{
+ const p=await api("plan",{ids:[...sel.keys()]});
+ planRows=p.map(x=>{const cb=el("input",{type:"checkbox",checked:x.ok,disabled:x.blocked,"aria-label":"归档这个文件",onchange:cnt}),
+  dir=el("input",{type:"text",value:x.dir,disabled:x.blocked,list:"dirs","aria-label":"新位置",title:x.dir}),name=el("input",{type:"text",value:x.name,disabled:x.blocked,"aria-label":"新名称",title:x.name});
+  const res=el("div",{className:"err"});
+  return{x,cb,dir,name,res,tr:el("tr",{},el("td",{},cb),el("td",{},el("div",{className:"name"},x.from.split(/[\\/]/).pop()),el("div",{className:"path"},x.from),...x.warn.map(w=>el("div",{},el("span",{className:"chip w"},w))),res),el("td",{},dir),el("td",{},name))}});
+ $("p-help").textContent="现有文件夹里的文件会复制，原文件不动；收件箱里的文件会移动。需要核对的没有勾选，改好后自己勾上。位置和名称都可以改。";
+ $("p-rows").replaceChildren(...planRows.map(r=>r.tr));cnt();$("d-plan").showModal()});
+function cnt(){const n=planRows.filter(r=>r.cb.checked).length;$("p-n").textContent=`将处理 ${n} 个，共 ${planRows.length} 个`;$("p-go").disabled=!n}
+$("p-go").onclick=guard(async()=>{
+ const go=planRows.filter(r=>r.cb.checked);$("p-go").disabled=true;$("p-n").textContent="正在归档，请稍等…";
+ try{const r=await api("apply",{list:go.map(r=>({id:r.x.id,dir:r.dir.value,name:r.name.value}))});
+  let bad=0;for(const d of r.done){const w=go.find(g=>g.x.id==d.id);if(d.ok){sel.delete(d.id);w.tr.remove();planRows=planRows.filter(q=>q!=w)}else{bad++;w.res.textContent=d.msg}}
+  say(`已归档 ${r.done.length-bad} 个`+(bad?`，${bad} 个没有成功`:"")+"。可以在“操作记录”里撤销。"+(r.warn||""),bad||r.warn);
+  if(!bad)$("d-plan").close();await load()}
+ catch(e){$("d-plan").close();throw e}finally{cnt()}});
+
+const touched=new Set();["status","people","breed","note"].forEach(k=>$("m-"+k).addEventListener("input",()=>touched.add(k)));
+let drop=new Set();
+$("b-meta").onclick=()=>{
+ touched.clear();drop=new Set();const v=[...sel.values()];$("m-help").textContent=`会应用到选中的 ${v.length} 个文件。没有改的项目保持原样。`;$("m-add").value="";$("m-sens").value="";
+ for(const k of["status","people","breed","note"]){const s=new Set(v.map(i=>i[k]));$("m-"+k).value=s.size==1?[...s][0]:"";if(k!="people")$("m-"+k).placeholder=s.size>1?"各文件不同":""}
+ $("m-tags").replaceChildren(...[...new Set(v.flatMap(i=>i.tags))].map(t=>el("label",{style:"margin-right:12px"},el("input",{type:"checkbox",checked:true,onchange:e=>e.target.checked?drop.delete(t):drop.add(t)})," "+t)));
+ $("d-meta").showModal()};
+$("m-go").onclick=guard(async()=>{
+ const b={ids:[...sel.keys()],add:$("m-add").value.split(/[,，、;；]/),remove:[...drop]};for(const k of touched)b[k]=$("m-"+k).value;if($("m-sens").value)b.sens=$("m-sens").value=="1";
+ $("d-meta").close();const r=await api("meta",b);sel.clear();await load();say("已保存。"+(b.sens===false?"内容会在下次扫描时读取。":"")+(r.warn||""),r.warn)});
+
+$("b-r").onclick=guard(async()=>{
+ const v=[...sel.values()],q=s=>JSON.stringify(s.replace(/\\/g,"/"));
+ const rd=i=>["xlsx","xls","xlsm"].includes(i.ext)?`readxl::read_excel(${q(i.path)})`:i.ext=="csv"?`read.csv(${q(i.path)})`:i.ext=="rds"?`readRDS(${q(i.path)})`:null;
+ const t=v.length==1&&rd(v[0])?"dat <- "+rd(v[0]):"files <- c(\n"+v.map(i=>"  "+q(i.path)).join(",\n")+"\n)";
+ await navigator.clipboard.writeText(t);say("已复制，到 RStudio 里粘贴即可。")});
+
+$("b-hist").onclick=guard(hist);
+async function hist(){
+ const b=await api("batches");
+ $("h-body").replaceChildren(...(b.length?b.map(x=>el("details",{},el("summary",{},`${x.at}，${x.total} 个文件`+(x.undone==x.total?"，已撤销":x.undone?`，已撤销 ${x.undone} 个`:"")+" ",x.undone<x.total?el("button",{onclick:guard(async e=>{e.preventDefault();e.target.disabled=true;try{const r=await api("undo",{batch:x.batch});const bad=r.done.filter(d=>!d.ok);await load();await hist();
+    say(`已撤销 ${r.done.length-bad.length} 个`+(bad.length?`，${bad.length} 个没有撤销`:"")+"。"+(r.warn||""),bad.length||r.warn);
+    if(bad.length){$("r-title").textContent="没有撤销的文件";$("r-body").replaceChildren(...bad.map(d=>el("div",{},d.msg)));$("d-res").showModal()}}catch(er){$("d-hist").close();throw er}})},"撤销这一批"):null),
+   ...x.list.map(l=>el("div",{className:"path",style:"padding:4px 0 4px 16px"},l[0]+" → "+l[1]+(l[2]?"（已撤销）":""))))):[el("p",{className:"help"},"还没有归档过文件。")]));
+ if(!$("d-hist").open)$("d-hist").showModal()}
+
+$("b-proj").onclick=()=>{$("n-err").textContent="";$("d-proj").showModal()};
+$("f-proj").onsubmit=async e=>{e.preventDefault();try{const r=await api("project",{name:$("n-name").value});$("d-proj").close();$("n-name").value="";say("已新建："+r.path);await scan()}catch(x){$("n-err").textContent=x.message}};
+
+$("b-set").onclick=()=>{$("setup").hidden=false;$("app").hidden=true;$("s-cancel").hidden=$("s-rules").hidden=$("s-idx").hidden=false;$("s-demo").hidden=true;
+ $("s-lib").value=st.root;$("s-src").value=st.sources.join("\n");$("s-skip").value=st.skip.join("\n");$("s-kw").textContent=`名称里含有 ${st.keywords.join("、")} 的文件，只登记名称，不读内容。这些词可以在规则文件里改。`};
+$("s-cancel").onclick=()=>{$("setup").hidden=true;$("app").hidden=false};
+$("s-rules").onclick=guard(()=>api("open",{what:"rules"}));$("s-idx").onclick=guard(()=>api("open",{what:"index"}));
+$("f-set").onsubmit=async e=>{e.preventDefault();$("s-err").textContent="";try{await api("setup",{library:$("s-lib").value,sources:lines($("s-src").value),skip:lines($("s-skip").value)});sel.clear();await watch()}catch(x){$("s-err").textContent=x.message}};
+$("s-demo").onclick=async()=>{try{await api("demo");await watch()}catch(x){$("s-err").textContent=x.message}};
+async function scan(){await api("scan");await watch()}
+$("b-scan").onclick=guard(scan);
+async function watch(){
+ for(;;){const p=await api("progress");
+  if(!p.running){await load();if(p.done){say(p.done+(p.errors.length?`；${p.errors.length} 处没读到 `:"")+(st.demo?"。现在用的是虚构的示例数据。":""),p.errors.length||p.done.startsWith("扫描失败"));
+    if(p.errors.length)$("msg").append(el("button",{className:"link",onclick:()=>{$("r-title").textContent="没读到的位置";$("r-body").replaceChildren(...p.errors.map(x=>el("div",{className:"path"},x)));$("d-res").showModal()}},"查看"))}return}
+  say(`${p.stage}${p.seen?`，${p.seen} 个`:""}…`);await new Promise(r=>setTimeout(r,400))}}
+guard(async()=>{await load();if(!st.setup)await watch()})();
+</script>
+</body>
+</html>

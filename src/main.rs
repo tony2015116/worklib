@@ -1,0 +1,118 @@
+mod archive;
+mod demo;
+mod fsx;
+mod index;
+mod rules;
+#[cfg(test)]
+mod tests;
+mod web;
+
+use clap::Parser;
+use index::{Lib, Progress};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, RwLock};
+
+#[derive(Parser)]
+#[command(version, about = "工作文件管理系统：在浏览器里查找、分类和归档工作文件")]
+struct Args {
+    /// 总文件夹；不写时用上次设置的
+    #[arg(long)]
+    library: Option<String>,
+    /// 用虚构数据试用
+    #[arg(long)]
+    demo: bool,
+    /// 不自动打开浏览器
+    #[arg(long)]
+    no_open: bool,
+    #[arg(long, default_value_t = 8765)]
+    port: u16,
+}
+
+fn remember_path() -> Option<PathBuf> {
+    let d = if cfg!(windows) { std::env::var_os("APPDATA")?.into() } else { PathBuf::from(std::env::var_os("HOME")?).join(".config") };
+    Some(d.join("worklib").join("config.json"))
+}
+
+/// 已经有一个在运行时直接打开它的网页。
+fn already_running(port: u16) -> bool {
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return false };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    let _ = write!(s, "GET /ping HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let mut t = String::new();
+    let _ = s.read_to_string(&mut t);
+    t.ends_with("worklib")
+}
+
+fn browse(port: u16) {
+    let url = format!("http://127.0.0.1:{port}/");
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer.exe").arg(&url).spawn();
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+}
+
+fn main() {
+    if let Err(e) = real_main() {
+        eprintln!("启动失败：{e}\n按回车键关闭。");
+        let _ = std::io::stdin().read_line(&mut String::new());
+        std::process::exit(1);
+    }
+}
+
+fn real_main() -> Result<(), String> {
+    let a = Args::parse();
+    #[cfg(windows)]
+    let _ = std::process::Command::new("cmd").args(["/C", "chcp 65001 >nul"]).status();
+    if a.library.is_none() && !a.demo && already_running(a.port) {
+        println!("程序已经在运行，正在打开网页。");
+        if !a.no_open {
+            browse(a.port);
+        }
+        return Ok(());
+    }
+    let server = tiny_http::Server::http(("127.0.0.1", a.port))
+        .or_else(|_| tiny_http::Server::http(("127.0.0.1", 0)))
+        .map_err(|e| e.to_string())?;
+    let port = server.server_addr().to_ip().map(|x| x.port()).ok_or("没有可用端口")?;
+    let mut raw = [0u8; 24];
+    getrandom::fill(&mut raw).map_err(|e| e.to_string())?;
+    let remember = remember_path();
+    let last = remember
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["library"].as_str().map(String::from));
+    let app = Arc::new(web::App {
+        lib: RwLock::new(None),
+        items: RwLock::new(Arc::new(vec![])),
+        prog: Mutex::new(Progress::default()),
+        busy: AtomicBool::new(false),
+        token: raw.iter().map(|b| format!("{b:02x}")).collect(),
+        port,
+        remember: Mutex::new(if a.demo || a.library.is_some() { None } else { remember }),
+    });
+    let mut problem = String::new();
+    if a.demo {
+        app.set_lib(demo::create()?)?;
+        web::start_scan(&app)?;
+    } else if let Some(root) = a.library.clone().or(last) {
+        match Lib::open(&root, a.library.is_some()).and_then(|l| app.set_lib(l)) {
+            Ok(()) => web::start_scan(&app)?,
+            Err(e) => problem = e,
+        }
+    }
+    println!("工作文件管理系统正在运行：http://127.0.0.1:{port}/");
+    println!("用完后关闭这个窗口即可退出。文件只在本机读取，不会上传。");
+    if !problem.is_empty() {
+        println!("提醒：{problem}");
+        app.prog.lock().unwrap().done = problem;
+    }
+    if !a.no_open {
+        browse(port);
+    }
+    web::run(app, server);
+    Ok(())
+}
