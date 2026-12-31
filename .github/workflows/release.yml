@@ -1,0 +1,59 @@
+# 推送到 main 时：编译、测试，并在 Windows 上试运行。
+# 在 Actions 页面点 “Run workflow” 时：再按 Cargo.toml 里的版本号发布到 Releases。
+name: 打包和发布
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  build:
+    name: 编译和测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+      - run: cargo test --locked
+      - run: cargo build --locked --release --target x86_64-pc-windows-gnu
+      - run: |
+          mkdir out && cp target/x86_64-pc-windows-gnu/release/worklib.exe out/
+          cd out && zip -q worklib.zip worklib.exe && sha256sum *
+      - uses: actions/upload-artifact@v4
+        with: { name: worklib, path: out/, if-no-files-found: error }
+  windows:
+    name: 在 Windows 上试运行
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: worklib }
+      - shell: pwsh
+        run: |
+          $p = Start-Process .\worklib.exe -ArgumentList '--demo' -PassThru
+          foreach ($i in 1..40) { Start-Sleep 1; $p.Refresh(); if ($p.HasExited) { throw "程序退出了：$($p.ExitCode)" }; if ($p.MainWindowTitle) { break } }
+          Start-Sleep 3
+          $r = Invoke-WebRequest http://127.0.0.1:8765/ping -UseBasicParsing
+          "窗口：$($p.MainWindowTitle)，应答：$($r.Content)"
+          if (-not $p.MainWindowTitle) { throw '窗口没有打开' }
+          Stop-Process $p
+  release:
+    name: 发布
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [build, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: worklib, path: out }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          V=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if gh release view "$V" >/dev/null 2>&1; then echo "::error::$V 已经发布过，请先改 Cargo.toml 里的版本号"; exit 1; fi
+          { cat .github/release-notes.md; echo; echo '```'; (cd out && sha256sum worklib.exe worklib.zip); echo '```'; } > notes.md
+          gh release create "$V" out/worklib.exe out/worklib.zip --target "$GITHUB_SHA" --title "worklib $V" --notes-file notes.md

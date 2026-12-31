@@ -66,3 +66,7 @@ cargo build --release --target x86_64-pc-windows-gnu    # 需要 mingw-w64
 | `src/archive.rs` | 归档预览、执行、撤销、新建项目 |
 | `src/web.rs`、`assets/index.html` | 本机网页 |
 | `src/demo.rs`、`src/tests.rs` | 虚构数据和测试 |
+
+## 发布
+
+推送到 `main` 时，GitHub 会自动编译、测试，并在 Windows 上试运行。要发布新版，先改 `Cargo.toml` 里的版本号和 `.github/release-notes.md`，推送后在 [Actions 页面](https://github.com/tony2015116/worklib/actions/workflows/release.yml)点 “Run workflow”。
