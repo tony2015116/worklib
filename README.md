@@ -4,6 +4,12 @@
 
 仓库里只有虚构的示例数据。
 
+## 下载
+
+Windows 64 位版：[worklib.zip](https://github.com/tony2015116/worklib/raw/download/worklib.zip)（解压后双击 `worklib.exe`），或者直接下载 [worklib.exe](https://github.com/tony2015116/worklib/raw/download/worklib.exe)。
+
+程序没有数字签名，第一次运行时 Windows 可能会提醒。
+
 ## 功能
 
 - 只读扫描现有文件夹，建立索引（SQLite）；再次扫描只处理有变化的文件。表格、PPT、文档、图片、压缩包等各种文件都能登记。
